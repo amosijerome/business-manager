@@ -1,0 +1,16 @@
+{$DOMAIN} {
+    encode zstd gzip
+
+    @api path /api /api/*
+    handle @api {
+        reverse_proxy api:5000
+    }
+
+    handle /health {
+        reverse_proxy api:5000
+    }
+
+    handle {
+        reverse_proxy web:80
+    }
+}

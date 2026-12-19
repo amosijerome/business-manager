@@ -1,0 +1,42 @@
+{
+  "name": "bmos",
+  "version": "1.0.0",
+  "description": "Retail risk assessment and decision-support system",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev:ai\" \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:ai": "cd ai-service && python -m uvicorn app:app --host 127.0.0.1 --port 8001",
+    "dev:backend": "cd php-api && php -d extension=pdo_mysql artisan serve --host 127.0.0.1 --port 5001",
+    "dev:frontend": "cd frontend && npm run dev",
+    "build": "npm run build:backend && npm run build:frontend",
+    "build:backend": "cd php-api && php artisan test",
+    "build:frontend": "cd frontend && npm run build",
+    "install:all": "npm install && cd frontend && npm install && cd ../php-api && composer install && php artisan key:generate --force",
+    "db:migrate": "cd php-api && php -d extension=pdo_mysql artisan migrate"
+  },
+  "keywords": [
+    "erp",
+    "business-management",
+    "inventory",
+    "sales",
+    "crm",
+    "accounting",
+    "full-stack"
+  ],
+  "author": "BMOS Development Team",
+  "license": "PROPRIETARY",
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "allowScripts": {
+    "@prisma/client@5.22.0": true,
+    "@prisma/engines@5.22.0": true,
+    "bcrypt@5.1.1": true,
+    "prisma@5.22.0": true,
+    "esbuild@0.21.5": true,
+    "esbuild@0.28.2": true
+  }
+}

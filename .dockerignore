@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+!.env.production.example
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+backend/uploads/*
+!backend/uploads/.gitkeep

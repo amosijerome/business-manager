@@ -30,6 +30,26 @@ import { PlatformAdmin } from './pages/PlatformAdmin';
 import { PlatformLogin } from './pages/PlatformLogin';
 import { POS } from './pages/POS';
 import { Attendance } from './pages/Attendance';
+import { PurchaseRequisitions } from './pages/PurchaseRequisitions';
+import { Landing } from './pages/Landing';
+import { Register } from './pages/Register';
+import { VerifyEmail } from './pages/VerifyEmail';
+import { SampleAnalysis } from './pages/SampleAnalysis';
+import { SupportCenter } from './pages/SupportCenter';
+
+function SampleAnalysisRoute() {
+  const user = useAuthStore((state) => state.user);
+  return user
+    ? <DashboardLayout><SampleAnalysis /></DashboardLayout>
+    : <SampleAnalysis />;
+}
+
+function SupportCenterRoute() {
+  const user = useAuthStore((state) => state.user);
+  return user
+    ? <DashboardLayout><SupportCenter /></DashboardLayout>
+    : <SupportCenter />;
+}
 
 function App() {
   const { initializeAuth } = useAuthStore();
@@ -39,16 +59,20 @@ function App() {
   }, [initializeAuth]);
 
   return (
-    <BrowserRouter>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
+        <Route path="/sample-analysis" element={<SampleAnalysisRoute />} />
+        <Route path="/help" element={<SupportCenterRoute />} />
         <Route path="/platform-admin/login" element={<PlatformLogin />} />
         <Route path="/platform-admin" element={localStorage.getItem('platformAccessToken')
           ? <PlatformAdmin />
           : <Navigate to="/platform-admin/login" replace />} />
-        <Route path="/" element={<Navigate to="/login" replace />} />
+        <Route path="/" element={<Landing />} />
         <Route path="/shop" element={<ProtectedRoute><CustomerShop /></ProtectedRoute>} />
         <Route path="/store-orders" element={<ProtectedRoute><StoreOrders /></ProtectedRoute>} />
 
@@ -65,6 +89,7 @@ function App() {
         <Route path="/hr" element={<ProtectedRoute><DashboardLayout><HR /></DashboardLayout></ProtectedRoute>} />
         <Route path="/reports" element={<ProtectedRoute><DashboardLayout><Reports /></DashboardLayout></ProtectedRoute>} />
         <Route path="/purchases" element={<ProtectedRoute><DashboardLayout><PurchaseOrders /></DashboardLayout></ProtectedRoute>} />
+        <Route path="/purchase-requisitions" element={<ProtectedRoute><DashboardLayout><PurchaseRequisitions /></DashboardLayout></ProtectedRoute>} />
         <Route path="/suppliers" element={<ProtectedRoute><DashboardLayout><Suppliers /></DashboardLayout></ProtectedRoute>} />
         <Route path="/inventory" element={<ProtectedRoute><DashboardLayout><Inventory /></DashboardLayout></ProtectedRoute>} />
         <Route path="/subscriptions" element={<ProtectedRoute><DashboardLayout><Subscriptions /></DashboardLayout></ProtectedRoute>} />

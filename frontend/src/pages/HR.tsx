@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getBusinessCurrency, formatCurrency as formatMoney } from '../utils/format';
 import {
   Briefcase,
   CalendarDays,
@@ -77,12 +78,7 @@ const deptStyles: Record<string, string> = {
   Delivery: 'bg-orange-100 text-orange-700',
 };
 
-const formatCurrency = (amount: number) =>
-  new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(Number(amount) || 0);
+const formatCurrency = (amount: number) => formatMoney(Number(amount) || 0, getBusinessCurrency());
 
 /** Real tax rules as specified */
 function computePayroll(grossPay: number, otherDeductions: number): {

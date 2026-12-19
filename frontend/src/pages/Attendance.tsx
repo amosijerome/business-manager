@@ -34,23 +34,6 @@ type LeaveRequest = {
   status: LeaveStatus;
 };
 
-// ─── Mock data (used as fallback when the API is not yet live) ─────────────────
-
-const today = new Date().toISOString().slice(0, 10);
-
-const MOCK_ATTENDANCE: AttendanceRecord[] = [
-  { id: 1, employeeId: 1, employeeName: 'Amina Omar', clockIn: `${today}T08:02:00`, clockOut: null, status: 'Present' },
-  { id: 2, employeeId: 2, employeeName: 'James Mwangi', clockIn: `${today}T09:15:00`, clockOut: `${today}T17:00:00`, status: 'Late' },
-  { id: 3, employeeId: 3, employeeName: 'Fatuma Ali', clockIn: null, clockOut: null, status: 'Absent' },
-  { id: 4, employeeId: 4, employeeName: 'David Kamau', clockIn: `${today}T07:58:00`, clockOut: `${today}T16:30:00`, status: 'Present' },
-];
-
-const MOCK_LEAVE: LeaveRequest[] = [
-  { id: 1, employeeId: 3, employeeName: 'Fatuma Ali', leaveType: 'Sick Leave', startDate: today, endDate: today, reason: 'Flu', status: 'pending' },
-  { id: 2, employeeId: 2, employeeName: 'James Mwangi', leaveType: 'Annual Leave', startDate: '2025-07-01', endDate: '2025-07-05', reason: 'Family vacation', status: 'approved' },
-  { id: 3, employeeId: 5, employeeName: 'Grace Njeri', leaveType: 'Maternity Leave', startDate: '2025-08-01', endDate: '2025-10-31', reason: 'Maternity', status: 'rejected' },
-];
-
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const fmtTime = (iso: string | null) => {
@@ -80,11 +63,14 @@ export function Attendance() {
   // Attendance state
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [attendanceLoading, setAttendanceLoading] = useState(false);
+  const [attendanceError, setAttendanceError] = useState('');
   const [clockingId, setClockingId] = useState<number | null>(null);
 
   // Leave state
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [leaveLoading, setLeaveLoading] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [leaveBusyId, setLeaveBusyId] = useState<number | null>(null);
 
   const loadAttendance = async () => {
@@ -92,9 +78,10 @@ export function Attendance() {
     try {
       const { data } = await api.get<{ data?: AttendanceRecord[] }>('/hr/attendance');
       const records = Array.isArray(data?.data) ? data.data : [];
-      setAttendance(records.length > 0 ? records : MOCK_ATTENDANCE);
+      setAttendance(records);
+      setAttendanceError('');
     } catch {
-      setAttendance(MOCK_ATTENDANCE);
+      setAttendanceError('Attendance could not be loaded. Check your connection and try again.');
     } finally {
       setAttendanceLoading(false);
     }
@@ -105,9 +92,10 @@ export function Attendance() {
     try {
       const { data } = await api.get<{ data?: LeaveRequest[] }>('/hr/leave-requests');
       const records = Array.isArray(data?.data) ? data.data : [];
-      setLeaveRequests(records.length > 0 ? records : MOCK_LEAVE);
+      setLeaveRequests(records);
+      setLeaveError('');
     } catch {
-      setLeaveRequests(MOCK_LEAVE);
+      setLeaveError('Leave requests could not be loaded. Check your connection and try again.');
     } finally {
       setLeaveLoading(false);
     }
@@ -119,6 +107,7 @@ export function Attendance() {
   }, []);
 
   const handleClockIn = async (record: AttendanceRecord) => {
+    setActionError('');
     setClockingId(record.employeeId);
     try {
       await api.post('/hr/attendance', {
@@ -128,21 +117,14 @@ export function Attendance() {
       });
       await loadAttendance();
     } catch {
-      // Update mock state locally so the UI reflects the action
-      const now = new Date().toISOString();
-      setAttendance((prev) =>
-        prev.map((r) =>
-          r.employeeId === record.employeeId
-            ? { ...r, clockIn: now, status: 'Present' as AttendanceStatus }
-            : r
-        )
-      );
+      setActionError('Clock in failed. No attendance change was saved. Please try again.');
     } finally {
       setClockingId(null);
     }
   };
 
   const handleClockOut = async (record: AttendanceRecord) => {
+    setActionError('');
     setClockingId(record.employeeId);
     try {
       await api.post('/hr/attendance', {
@@ -152,26 +134,20 @@ export function Attendance() {
       });
       await loadAttendance();
     } catch {
-      const now = new Date().toISOString();
-      setAttendance((prev) =>
-        prev.map((r) =>
-          r.employeeId === record.employeeId ? { ...r, clockOut: now } : r
-        )
-      );
+      setActionError('Clock out failed. No attendance change was saved. Please try again.');
     } finally {
       setClockingId(null);
     }
   };
 
   const handleLeaveAction = async (id: number, action: 'approved' | 'rejected') => {
+    setActionError('');
     setLeaveBusyId(id);
     try {
       await api.post(`/hr/leave-requests/${id}`, { status: action });
       await loadLeave();
     } catch {
-      setLeaveRequests((prev) =>
-        prev.map((r) => (r.id === id ? { ...r, status: action } : r))
-      );
+      setActionError(`Unable to ${action === 'approved' ? 'approve' : 'reject'} this leave request. Please try again.`);
     } finally {
       setLeaveBusyId(null);
     }
@@ -194,6 +170,8 @@ export function Attendance() {
           </p>
         </div>
       </div>
+
+      {actionError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{actionError}</p>}
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -235,6 +213,11 @@ export function Attendance() {
         <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
           {attendanceLoading ? (
             <p className="p-10 text-center text-gray-500">Loading attendance...</p>
+          ) : attendanceError ? (
+            <div className="p-10 text-center">
+              <p role="alert" className="mb-3 text-sm text-red-700">{attendanceError}</p>
+              <button onClick={() => void loadAttendance()} className="text-sm font-medium text-indigo-600 hover:text-indigo-800">Try again</button>
+            </div>
           ) : attendance.length === 0 ? (
             <p className="p-10 text-center text-gray-500">No attendance records for today.</p>
           ) : (
@@ -306,6 +289,11 @@ export function Attendance() {
         <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
           {leaveLoading ? (
             <p className="p-10 text-center text-gray-500">Loading leave requests...</p>
+          ) : leaveError ? (
+            <div className="p-10 text-center">
+              <p role="alert" className="mb-3 text-sm text-red-700">{leaveError}</p>
+              <button onClick={() => void loadLeave()} className="text-sm font-medium text-indigo-600 hover:text-indigo-800">Try again</button>
+            </div>
           ) : leaveRequests.length === 0 ? (
             <p className="p-10 text-center text-gray-500">No leave requests found.</p>
           ) : (
