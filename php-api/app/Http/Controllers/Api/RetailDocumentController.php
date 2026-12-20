@@ -478,8 +478,11 @@ class RetailDocumentController extends Controller
         DB::transaction(function () use ($invoice, $user): void {
             DB::table('invoice_items')->where('business_id', $user->business_id)->where('invoice_id', $invoice->id)->delete();
             DB::table('invoices')->where('business_id', $user->business_id)->where('id', $invoice->id)->delete();
-            DB::table('customers')->where('id', $invoice->customer_id)->where('business_id', $user->business_id)
-                ->decrement('balance', (float) $invoice->balance, ['updated_at' => now()]);
+            $customer = DB::table('customers')->where('id', $invoice->customer_id)->where('business_id', $user->business_id)->lockForUpdate()->first();
+            if ($customer) {
+                DB::table('customers')->where('id', $invoice->customer_id)->where('business_id', $user->business_id)
+                    ->update(['balance' => max(0, round((float) $customer->balance - (float) $invoice->balance, 2)), 'updated_at' => now()]);
+            }
         });
         return $this->success(null, 'Invoice deleted');
     }
@@ -592,8 +595,13 @@ class RetailDocumentController extends Controller
                 ]);
             }
             if ($customerId) {
+                $customer = DB::table('customers')->where('id', $customerId)->where('business_id', $user->business_id)->lockForUpdate()->first();
+                if ($customer && !$invoice && (float) $data['amount'] > (float) $customer->balance) {
+                    throw ValidationException::withMessages(['amount' => 'Payment exceeds the customer outstanding balance']);
+                }
+                $newCustomerBalance = max(0, round((float) ($customer->balance ?? 0) - (float) $data['amount'], 2));
                 DB::table('customers')->where('id', $customerId)->where('business_id', $user->business_id)
-                    ->decrement('balance', (float) $data['amount'], ['updated_at' => $now]);
+                    ->update(['balance' => $newCustomerBalance, 'updated_at' => $now]);
             }
             return (int) $paymentId;
         });

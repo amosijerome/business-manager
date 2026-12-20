@@ -361,3 +361,29 @@ export interface Notification {
   isRead: boolean;
   createdAt: string;
 }
+
+// Inventory Alert Types
+export interface InventoryAlert {
+  id: number;
+  businessId: number;
+  branchId?: number | null;
+  productId?: number | null;
+  alertType: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  message: string;
+  isResolved: boolean;
+  resolvedAt?: string | null;
+  resolvedBy?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateInventoryAlertInput {
+  productId?: number | null;
+  branchId?: number | null;
+  alertType: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  message: string;
+}

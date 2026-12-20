@@ -179,7 +179,35 @@ class RetailBusinessAssistant
                 $this->fact('Recommended action', 'Review pricing, placement and supplier cost before reducing or stopping purchases'),
                 $this->fact('Confidence and limitations', 'Seasonality and missing records may affect conclusions'),
             ];
-        } elseif (preg_match('/\b(profit|faida|margin|net|predicted)\b/iu', $question)) {
+        } elseif (preg_match('/\b(capital|inventory value|stock value|money is invested|mtaji|thamani)\b/iu', $question)) {
+            $topic = 'inventory_value';
+            $knownValue = (float) ($stock->known_value ?? 0);
+            $unknownUnits = (int) ($stock->unknown_units ?? 0);
+            $answer = $unknownUnits > 0
+                ? ($isSwahili
+                    ? "Thamani kamili ya bidhaa haiwezi kuthibitishwa: vipande {$unknownUnits} havina gharama iliyorekodiwa."
+                    : "A complete inventory valuation is unavailable because {$unknownUnits} in-stock units have no recorded cost.")
+                : ($isSwahili
+                    ? 'Thamani ya sasa ya bidhaa kwa gharama iliyorekodiwa ni ' . $this->money($knownValue, $currency) . '.'
+                    : 'Current inventory value at recorded cost is ' . $this->money($knownValue, $currency) . '.');
+            $facts = [
+                $this->fact($isSwahili ? 'Vipande vilivyohesabiwa' : 'Units counted', (string) (int) ($stock->units ?? 0)),
+                $this->fact($isSwahili ? 'Vipande visivyo na gharama' : 'Units missing cost', (string) $unknownUnits),
+            ];
+        } elseif (preg_match('/\b(predict|predicted|forecast|future|tabiri|utabiri)\b/iu', $question) && preg_match('/\b(profit|profitability|loss|sales|revenue|faida|mauzo)\b/iu', $question)) {
+            $topic = 'prediction_guidance';
+            $hasCostCoverage = (int) ($costRows->missing_units ?? 0) === 0;
+            $grossProfit = (float) ($costRows->line_revenue ?? 0) - (float) ($costRows->cost ?? 0);
+            $netProfit = $hasCostCoverage ? $grossProfit - $expenses : null;
+            $answer = $isSwahili
+                ? 'Utabiri wa faida na mauzo unahitaji angalau vipindi 12 vya kihistoria kupitia injini ya AI (Dashboard → AI sales forecast / Profit & Loss forecast).'
+                : 'Predicted profitability and sales are generated from evaluated historical models on the Dashboard (AI sales forecast and Future Profit & Loss forecast), not from this quick Q&A summary.';
+            $facts = [
+                $this->fact('Actual 30-day sales (not a prediction)', $this->money($salesTotal, $currency)),
+                $this->fact('Actual 30-day net profit', $netProfit !== null ? $this->money($netProfit, $currency) : 'Unavailable (missing historical unit-cost snapshots)'),
+                $this->fact('Confidence and limitations', 'Do not confuse past actuals with future predictions; review MAE/RMSE and baseline comparison in the forecast panel.'),
+            ];
+        } elseif (preg_match('/\b(profit|faida|margin|net)\b/iu', $question)) {
             $topic = 'profit';
             $hasCostCoverage = (int) ($costRows->missing_units ?? 0) === 0;
             $grossProfit = (float) ($costRows->line_revenue ?? 0) - (float) ($costRows->cost ?? 0);
@@ -204,21 +232,6 @@ class RetailBusinessAssistant
             if ($facts === []) {
                 $facts[] = $isSwahili ? 'Hakuna bidhaa iliyofikia kiwango cha chini.' : 'No products currently meet the low-stock rule.';
             }
-        } elseif (preg_match('/\b(capital|inventory value|stock value|mtaji|thamani)\b/iu', $question)) {
-            $topic = 'inventory_value';
-            $knownValue = (float) ($stock->known_value ?? 0);
-            $unknownUnits = (int) ($stock->unknown_units ?? 0);
-            $answer = $unknownUnits > 0
-                ? ($isSwahili
-                    ? "Thamani kamili ya bidhaa haiwezi kuthibitishwa: vipande {$unknownUnits} havina gharama iliyorekodiwa."
-                    : "A complete inventory valuation is unavailable because {$unknownUnits} in-stock units have no recorded cost.")
-                : ($isSwahili
-                    ? 'Thamani ya sasa ya bidhaa kwa gharama iliyorekodiwa ni ' . $this->money($knownValue, $currency) . '.'
-                    : 'Current inventory value at recorded cost is ' . $this->money($knownValue, $currency) . '.');
-            $facts = [
-                $this->fact($isSwahili ? 'Vipande vilivyohesabiwa' : 'Units counted', (string) (int) ($stock->units ?? 0)),
-                $this->fact($isSwahili ? 'Vipande visivyo na gharama' : 'Units missing cost', (string) $unknownUnits),
-            ];
         } elseif (preg_match('/\b(risk|risks|danger|cash|expense|supplier|vat|hatari|gharama|mtoaji)\b/iu', $question)) {
             $topic = 'business_risk';
             $netPosition = $costRows->missing_units == 0

@@ -18,7 +18,10 @@ class InventoryWorkflowController extends Controller
             'productId' => ['sometimes', 'integer'],
             'expiringWithinDays' => ['sometimes', 'integer', 'min:1', 'max:3650'],
         ]);
-        $branchId = $validated['branchId'] ?? $user->branch_id;
+        if ($user->branch_id && isset($validated['branchId']) && (int) $validated['branchId'] !== (int) $user->branch_id) {
+            return response()->json(['success' => false, 'message' => 'You cannot view batches for another branch'], 403);
+        }
+        $branchId = $user->branch_id ? (int) $user->branch_id : ($validated['branchId'] ?? null);
         $query = DB::table('product_batches as b')
             ->leftJoin('products as p', function ($join): void {
                 $join->on('p.id', '=', 'b.product_id')->on('p.business_id', '=', 'b.business_id');
@@ -63,6 +66,9 @@ class InventoryWorkflowController extends Controller
             'quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
             'unitCost' => ['sometimes', 'nullable', 'numeric', 'gte:0'],
         ]);
+        if ($user->branch_id && (int) $validated['branchId'] !== (int) $user->branch_id) {
+            return response()->json(['success' => false, 'message' => 'You cannot create batches for another branch'], 403);
+        }
         if (!DB::table('branches')->where('id', $validated['branchId'])->where('business_id', $user->business_id)->where('status', 'active')->exists()) {
             return response()->json(['success' => false, 'message' => 'Branch not found'], 422);
         }
@@ -136,6 +142,9 @@ class InventoryWorkflowController extends Controller
             'items.*.quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
             'notes' => ['sometimes', 'nullable', 'string', 'max:1000'],
         ]);
+        if ($user->branch_id && (int) $validated['fromBranchId'] !== (int) $user->branch_id) {
+            return response()->json(['success' => false, 'message' => 'You can only transfer stock out of your assigned branch'], 403);
+        }
         $branchIds = [(int) $validated['fromBranchId'], (int) $validated['toBranchId']];
         $validBranches = DB::table('branches')->where('business_id', $user->business_id)->whereIn('id', $branchIds)->where('status', 'active')->count();
         if ($validBranches !== 2) {
@@ -193,13 +202,48 @@ class InventoryWorkflowController extends Controller
                     'updated_at' => now(),
                 ]);
                 foreach ($validated['items'] as $item) {
+                    $now = now();
                     DB::table('stock_transfer_items')->insert([
                         'business_id' => $user->business_id,
                         'transfer_id' => $transferId,
                         'product_id' => $item['productId'],
                         'quantity' => $item['quantity'],
-                        'created_at' => now(),
-                        'updated_at' => now(),
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                    $fromQty = (float) DB::table('inventory')->where('business_id', $user->business_id)
+                        ->where('branch_id', $validated['fromBranchId'])->where('product_id', $item['productId'])->value('quantity');
+                    $toQty = (float) DB::table('inventory')->where('business_id', $user->business_id)
+                        ->where('branch_id', $validated['toBranchId'])->where('product_id', $item['productId'])->value('quantity');
+                    DB::table('stock_movements')->insert([
+                        [
+                            'business_id' => $user->business_id,
+                            'branch_id' => $validated['fromBranchId'],
+                            'product_id' => $item['productId'],
+                            'movement_type' => 'out',
+                            'quantity' => $item['quantity'],
+                            'previous_stock' => $fromQty + (float) $item['quantity'],
+                            'new_stock' => $fromQty,
+                            'reference_type' => 'stock_transfer',
+                            'reference_id' => $transferId,
+                            'notes' => $validated['notes'] ?? 'Transfer out to branch ' . $validated['toBranchId'],
+                            'created_by' => $user->id,
+                            'created_at' => $now,
+                        ],
+                        [
+                            'business_id' => $user->business_id,
+                            'branch_id' => $validated['toBranchId'],
+                            'product_id' => $item['productId'],
+                            'movement_type' => 'in',
+                            'quantity' => $item['quantity'],
+                            'previous_stock' => max(0, $toQty - (float) $item['quantity']),
+                            'new_stock' => $toQty,
+                            'reference_type' => 'stock_transfer',
+                            'reference_id' => $transferId,
+                            'notes' => $validated['notes'] ?? 'Transfer in from branch ' . $validated['fromBranchId'],
+                            'created_by' => $user->id,
+                            'created_at' => $now,
+                        ],
                     ]);
                 }
                 return $transferId;

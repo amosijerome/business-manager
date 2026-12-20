@@ -1,4 +1,4 @@
-import api from './api';
+import api, { invalidateAnalyticsCache } from './api';
 import type { ApiResponse, Expense, ExpenseCategory } from '../types';
 
 export type ExpenseRecord = Expense;
@@ -67,6 +67,7 @@ export const expenseService = {
     notes?: string | null;
   }): Promise<ExpenseRecord> {
     const response = await api.post<ApiResponse<ExpenseRecord>>('/expenses', data);
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
@@ -80,20 +81,24 @@ export const expenseService = {
     notes: string | null;
   }>): Promise<ExpenseRecord> {
     const response = await api.put<ApiResponse<ExpenseRecord>>(`/expenses/${id}`, data);
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
   async approve(id: number, notes?: string): Promise<ExpenseRecord> {
     const response = await api.post<ApiResponse<ExpenseRecord>>(`/expenses/${id}/approve`, { notes });
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
   async reject(id: number, reason: string): Promise<ExpenseRecord> {
     const response = await api.post<ApiResponse<ExpenseRecord>>(`/expenses/${id}/reject`, { reason });
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
   async delete(id: number): Promise<void> {
     await api.delete(`/expenses/${id}`);
+    invalidateAnalyticsCache();
   },
 };

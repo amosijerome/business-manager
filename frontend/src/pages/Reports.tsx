@@ -372,7 +372,7 @@ export function Reports() {
               productName: p.product_name,
               unitsSold: Number(p.total_quantity ?? 0),
               revenue: Number(p.total_amount ?? 0),
-              profitMargin: 0,
+              profitMargin: null,
             }))
           );
         }
@@ -426,11 +426,12 @@ export function Reports() {
   const netProfit = financialSummary?.profit == null ? null : Number(financialSummary.profit);
   const profitMargin = financialSummary?.profitMargin == null ? null : Number(financialSummary.profitMargin);
 
+  const reportCurrency = financialSummary?.currency ?? 'TZS';
   const kpis = [
-    { label: 'Total revenue', value: formatCurrency(totalRevenue), icon: DollarSign, color: 'bg-indigo-500', up: true },
-    { label: 'Operating expenses', value: formatCurrency(totalExpenses), icon: TrendingDown, color: 'bg-red-500', up: false },
-    { label: 'Net profit', value: netProfit === null ? 'Unavailable' : formatCurrency(netProfit), icon: TrendingUp, color: 'bg-green-500', up: true },
-    { label: 'Profit margin', value: profitMargin === null ? 'Unavailable' : `${profitMargin.toFixed(1)}%`, icon: FileText, color: 'bg-purple-500', up: true },
+    { label: 'Total revenue', value: formatCurrency(totalRevenue, reportCurrency), icon: DollarSign, color: 'bg-indigo-500', note: 'Net sales excl. tax', positive: totalRevenue >= 0 },
+    { label: 'Operating expenses', value: formatCurrency(totalExpenses, reportCurrency), icon: TrendingDown, color: 'bg-red-500', note: 'Approved operating costs', positive: totalExpenses === 0 },
+    { label: 'Net profit', value: netProfit === null ? 'Unavailable' : formatCurrency(netProfit, reportCurrency), icon: TrendingUp, color: netProfit !== null && netProfit < 0 ? 'bg-red-500' : 'bg-green-500', note: netProfit === null ? 'Missing cost history' : (netProfit >= 0 ? 'Profitable period' : 'Loss recorded'), positive: netProfit !== null && netProfit >= 0 },
+    { label: 'Profit margin', value: profitMargin === null ? 'Unavailable' : `${profitMargin.toFixed(1)}%`, icon: FileText, color: profitMargin !== null && profitMargin < 0 ? 'bg-red-500' : 'bg-purple-500', note: profitMargin === null ? 'Missing cost history' : (profitMargin >= 0 ? 'Positive margin' : 'Negative margin'), positive: profitMargin !== null && profitMargin >= 0 },
   ];
 
   // ── P&L derived ─────────────────────────────────────────────────────────────
@@ -448,13 +449,13 @@ export function Reports() {
   }, [plExpenses]);
 
   const plTotalExpenses = plExpenseByCategory.reduce((s, r) => s + r.amount, 0);
-  const plNetProfit = plData === null || plData?.profit === null
+  const plNetProfit = plData == null || plData.profit == null
     ? null
-    : Number(plData?.profit ?? (plRevenue - plTotalExpenses));
+    : Number(plData.profit);
 
   // ── Cash Flow derived ───────────────────────────────────────────────────────
 
-  const cfInflows = Number(cfData?.revenue ?? cfData?.paymentsReceived ?? 0);
+  const cfInflows = Number(cfData?.paymentsReceived ?? 0);
   const cfOutflows = cfExpenses.reduce((s, e) => s + Number(e.amount ?? 0), 0);
   const cfNet = cfInflows - cfOutflows;
 
@@ -462,7 +463,6 @@ export function Reports() {
 
   const taxableSales = Number(financialSummary?.taxableSales ?? 0);
   const taxCollected = Number(financialSummary?.taxCollected ?? 0);
-  const reportCurrency = financialSummary?.currency ?? 'TZS';
 
   // ── Tabs ─────────────────────────────────────────────────────────────────────
 
@@ -541,8 +541,8 @@ export function Reports() {
                   <span className={`rounded-lg p-2 ${kpi.color}`}><kpi.icon className="h-4 w-4 text-white" /></span>
                 </div>
                 <p className="text-2xl font-bold text-gray-900">{kpi.value}</p>
-                <p className={`mt-1 text-xs font-medium ${kpi.up ? 'text-green-600' : 'text-red-500'}`}>
-                  {kpi.up ? 'Positive trend' : 'Watch costs'}
+                <p className={`mt-1 text-xs font-medium ${kpi.positive ? 'text-green-600' : 'text-red-500'}`}>
+                  {kpi.note}
                 </p>
               </div>
             ))}

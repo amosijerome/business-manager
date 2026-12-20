@@ -58,6 +58,11 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
 # Docker
 docker-compose.override.yml
 

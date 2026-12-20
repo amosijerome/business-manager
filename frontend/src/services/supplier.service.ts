@@ -1,4 +1,4 @@
-import api from './api';
+import api, { invalidateAnalyticsCache } from './api';
 import type { ApiResponse, Supplier } from '../types';
 
 interface SuppliersResponse {
@@ -40,15 +40,18 @@ export const supplierService = {
 
   async create(data: Partial<Supplier>): Promise<Supplier> {
     const response = await api.post<ApiResponse<Supplier>>('/suppliers', data);
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
   async update(id: number, data: Partial<Supplier>): Promise<Supplier> {
     const response = await api.put<ApiResponse<Supplier>>(`/suppliers/${id}`, data);
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
   async delete(id: number): Promise<void> {
     await api.delete(`/suppliers/${id}`);
+    invalidateAnalyticsCache();
   },
 };

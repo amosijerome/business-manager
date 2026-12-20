@@ -21,12 +21,20 @@ Route::middleware('retail.auth')->group(function (): void {
     Route::post('/auth/change-password', [RetailApiController::class, 'changePassword']);
     Route::get('/auth/me', [RetailApiController::class, 'me']);
     Route::get('/business/modules', [RetailApiController::class, 'businessModules']);
-    Route::get('/business/profile', [RetailApiController::class, 'businessProfile']);
-    Route::put('/business/profile', [RetailApiController::class, 'updateBusinessProfile']);
-    Route::get('/settings', [RetailApiController::class, 'settings']);
-    Route::put('/settings', [RetailApiController::class, 'updateSettings']);
-    Route::get('/security/audit', [RetailApiController::class, 'securityAudit']);
-    Route::get('/transactions/history', [RetailApiController::class, 'transactionHistory']);
+    Route::middleware('retail.permission:settings.view')
+        ->get('/business/profile', [RetailApiController::class, 'businessProfile']);
+    Route::middleware('retail.permission:settings.update')
+        ->put('/business/profile', [RetailApiController::class, 'updateBusinessProfile']);
+    Route::middleware('retail.permission:settings.view')
+        ->get('/settings', [RetailApiController::class, 'settings']);
+    Route::middleware('retail.permission:settings.update')
+        ->put('/settings', [RetailApiController::class, 'updateSettings']);
+    Route::middleware('retail.permission:audit.view')->group(function (): void {
+        Route::get('/security/audit', [RetailApiController::class, 'securityAudit']);
+        Route::get('/audit-logs', [RetailApiController::class, 'securityAudit']);
+    });
+    Route::middleware('retail.permission:reports.view')
+        ->get('/transactions/history', [RetailApiController::class, 'transactionHistory']);
     Route::middleware('retail.permission:inventory.view')
         ->get('/businesses/{businessId}/branches', [RetailApiController::class, 'branches'])
         ->whereNumber('businessId');
@@ -55,6 +63,10 @@ Route::middleware('retail.auth')->group(function (): void {
     Route::middleware('retail.permission:reports.view')
         ->get('/risk/predictions', [RetailApiController::class, 'predictionHistory']);
     Route::middleware('retail.permission:reports.view')
+        ->post('/risk/ml-assessment', [RetailApiController::class, 'mlRiskAssessment']);
+    Route::middleware('retail.permission:reports.view')
+        ->post('/risk/ml-explain', [RetailApiController::class, 'mlRiskExplain']);
+    Route::middleware('retail.permission:reports.view')
         ->get('/risk/assessment-detailed', [RetailApiController::class, 'detailedRiskAssessment']);
     Route::middleware('retail.permission:reports.view')
         ->post('/analytics/profit-loss-forecast', [RetailApiController::class, 'profitLossForecast']);
@@ -73,6 +85,7 @@ Route::middleware('retail.auth')->group(function (): void {
         Route::get('/reports/{type}/export', [RetailReportController::class, 'export'])
             ->whereIn('type', ['sales', 'inventory', 'expenses', 'risk', 'financial']);
         Route::get('/reports/customer-aging', [RetailReportController::class, 'customerAging']);
+        Route::get('/reports/payment-reconciliation', [RetailReportController::class, 'paymentReconciliation']);
         Route::get('/reports/sales-by-product', [RetailReportController::class, 'salesByProduct']);
         Route::get('/reports/sales-by-customer', [RetailReportController::class, 'salesByCustomer']);
         Route::get('/notifications/unread-count', [RetailApiController::class, 'unreadNotificationCount']);
@@ -156,6 +169,7 @@ Route::middleware('retail.auth')->group(function (): void {
         Route::get('/inventory/low-stock', [RetailApiController::class, 'lowStockCount']);
         Route::get('/inventory/movements', [RetailApiController::class, 'inventoryMovements']);
         Route::get('/inventory/batches', [InventoryWorkflowController::class, 'batches']);
+        Route::get('/inventory/alerts', [RetailApiController::class, 'inventoryAlerts']);
     });
     Route::middleware('retail.permission:inventory.update')->group(function (): void {
         Route::post('/inventory/adjust', [RetailApiController::class, 'adjustInventory']);
@@ -163,6 +177,8 @@ Route::middleware('retail.auth')->group(function (): void {
         Route::post('/inventory/exception', [RetailApiController::class, 'recordInventoryException']);
         Route::post('/inventory/batches', [InventoryWorkflowController::class, 'createBatch']);
         Route::post('/inventory/transfers', [InventoryWorkflowController::class, 'createTransfer']);
+        Route::post('/inventory/alerts', [RetailApiController::class, 'createInventoryAlert']);
+        Route::put('/inventory/alerts/{id}/resolve', [RetailApiController::class, 'resolveInventoryAlert'])->whereNumber('id');
     });
 
     Route::middleware('retail.permission:sales.view')->group(function (): void {

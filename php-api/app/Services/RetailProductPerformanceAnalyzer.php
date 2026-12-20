@@ -13,14 +13,13 @@ class RetailProductPerformanceAnalyzer
         $previousStart = $currentStart->copy()->subDays($periodDays);
         $endExclusive = $today->copy()->addDay();
 
-        $products = DB::table('products')
+        $allProducts = DB::table('products')
             ->leftJoin('categories', function ($join): void {
                 $join->on('categories.id', '=', 'products.category_id')
                     ->on('categories.business_id', '=', 'products.business_id');
             })
             ->where('products.business_id', $user->business_id)
             ->where('products.status', 'active')
-            ->when($productId, fn ($query) => $query->where('products.id', $productId))
             ->orderBy('products.name')
             ->get([
                 'products.id',
@@ -34,6 +33,10 @@ class RetailProductPerformanceAnalyzer
                 'categories.name as category_name',
             ]);
 
+        $products = $productId
+            ? $allProducts->where('id', $productId)->values()
+            : $allProducts;
+
         if ($products->isEmpty()) {
             return [
                 'periodDays' => $periodDays,
@@ -44,6 +47,7 @@ class RetailProductPerformanceAnalyzer
             ];
         }
 
+        $lineNetRevenueSql = 'CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) ELSE 0 END ELSE COALESCE(si.total_price, si.unit_price * si.quantity) END';
         $sales = DB::table('sales as s')
             ->join('sale_items as si', function ($join): void {
                 $join->on('si.sale_id', '=', 's.id')
@@ -56,8 +60,8 @@ class RetailProductPerformanceAnalyzer
             ->when($user->branch_id, fn ($query) => $query->where('s.branch_id', $user->branch_id))
             ->select('si.product_id')
             ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN si.quantity ELSE 0 END) AS quantity_sold', [$currentStart])
-            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN CASE WHEN si.total_price IS NOT NULL THEN si.total_price ELSE si.unit_price * si.quantity END ELSE 0 END) AS revenue', [$currentStart])
-            ->selectRaw('SUM(CASE WHEN s.sale_date < ? THEN CASE WHEN si.total_price IS NOT NULL THEN si.total_price ELSE si.unit_price * si.quantity END ELSE 0 END) AS previous_revenue', [$currentStart])
+            ->selectRaw("SUM(CASE WHEN s.sale_date >= ? THEN {$lineNetRevenueSql} ELSE 0 END) AS revenue", [$currentStart])
+            ->selectRaw("SUM(CASE WHEN s.sale_date < ? THEN {$lineNetRevenueSql} ELSE 0 END) AS previous_revenue", [$currentStart])
             ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN COALESCE(si.unit_cost, 0) * si.quantity ELSE 0 END) AS captured_cogs', [$currentStart])
             ->selectRaw('SUM(CASE WHEN s.sale_date >= ? AND si.unit_cost IS NULL THEN si.quantity ELSE 0 END) AS missing_cost_units', [$currentStart])
             ->groupBy('si.product_id')
@@ -65,15 +69,19 @@ class RetailProductPerformanceAnalyzer
             ->keyBy('product_id');
 
         $purchases = DB::table('purchase_orders as po')
-            ->join('purchase_order_items as poi', 'poi.purchase_order_id', '=', 'po.id')
+            ->join('purchase_order_items as poi', function ($join): void {
+                $join->on('poi.purchase_order_id', '=', 'po.id')
+                    ->on('poi.business_id', '=', 'po.business_id');
+            })
             ->where('po.business_id', $user->business_id)
-            ->where('po.order_date', '>=', $previousStart)
-            ->where('po.order_date', '<', $endExclusive)
+            ->where('po.order_date', '>=', $previousStart->toDateString())
+            ->where('po.order_date', '<', $endExclusive->toDateString())
+            ->whereIn('po.status', ['sent', 'partial', 'received'])
             ->when($user->branch_id, fn ($query) => $query->where('po.branch_id', $user->branch_id))
             ->select('poi.product_id')
-            ->selectRaw('SUM(CASE WHEN po.order_date >= ? THEN poi.received_qty ELSE 0 END) AS quantity_purchased', [$currentStart])
-            ->selectRaw('SUM(CASE WHEN po.order_date >= ? THEN poi.received_qty * poi.unit_price ELSE 0 END) AS purchase_cost', [$currentStart])
-            ->selectRaw('SUM(CASE WHEN po.order_date < ? THEN poi.received_qty ELSE 0 END) AS previous_quantity_purchased', [$currentStart])
+            ->selectRaw('SUM(CASE WHEN po.order_date >= ? THEN poi.received_qty ELSE 0 END) AS quantity_purchased', [$currentStart->toDateString()])
+            ->selectRaw('SUM(CASE WHEN po.order_date >= ? THEN poi.received_qty * poi.unit_price ELSE 0 END) AS purchase_cost', [$currentStart->toDateString()])
+            ->selectRaw('SUM(CASE WHEN po.order_date < ? THEN poi.received_qty ELSE 0 END) AS previous_quantity_purchased', [$currentStart->toDateString()])
             ->groupBy('poi.product_id')
             ->get()
             ->keyBy('product_id');
@@ -95,7 +103,7 @@ class RetailProductPerformanceAnalyzer
             ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
             ->sum('amount');
 
-        $results = $products->map(function ($product) use ($sales, $purchases, $stockRows, $periodDays, $currentStart, $previousStart): array {
+        $mapProduct = function ($product) use ($sales, $purchases, $stockRows, $periodDays): array {
             $sale = $sales->get($product->id);
             $purchase = $purchases->get($product->id);
             $stock = $stockRows->get($product->id);
@@ -123,9 +131,11 @@ class RetailProductPerformanceAnalyzer
                 ? ($revenue - $previousRevenue) / $previousRevenue * 100
                 : null;
 
-            $profitStatus = $grossProfit !== null && $grossProfit < 0
-                ? 'loss'
-                : ($grossProfit !== null && $grossProfit > 0 ? 'profit' : 'insufficient_cost_data');
+            $profitStatus = $quantitySold === 0
+                ? 'no_sales'
+                : ($grossProfit !== null && $grossProfit < 0
+                    ? 'loss'
+                    : ($grossProfit !== null && $grossProfit > 0 ? 'profit' : 'insufficient_cost_data'));
 
             return [
                 'productId' => (int) $product->id,
@@ -136,25 +146,32 @@ class RetailProductPerformanceAnalyzer
                 'periodDays' => $periodDays,
                 'quantityPurchased' => $quantityPurchased,
                 'previousQuantityPurchased' => $previousQuantityPurchased,
-                'purchaseCost' => $purchaseCost,
+                'purchaseCost' => round($purchaseCost, 2),
                 'quantitySold' => $quantitySold,
-                'revenue' => $revenue,
-                'previousRevenue' => $previousRevenue,
+                'revenue' => round($revenue, 2),
+                'previousRevenue' => round($previousRevenue, 2),
                 'revenueGrowthPercent' => $revenueGrowth !== null ? round($revenueGrowth, 2) : null,
-                'costOfGoodsSold' => $cogs,
-                'grossProfit' => $grossProfit,
+                'costOfGoodsSold' => $cogs !== null ? round($cogs, 2) : null,
+                'grossProfit' => $grossProfit !== null ? round($grossProfit, 2) : null,
                 'grossMarginPercent' => $grossMargin !== null ? round($grossMargin, 2) : null,
                 'currentStock' => $currentStock,
-                'inventoryValue' => $averageInventoryCost,
+                'inventoryValue' => round($averageInventoryCost, 2),
                 'inventoryTurnover' => $inventoryTurnover !== null ? round($inventoryTurnover, 3) : null,
                 'averageStockHoldingDays' => $stockHoldingDays !== null ? round($stockHoldingDays, 1) : null,
                 'averageDailySales' => round($averageDailySales, 3),
                 'profitStatus' => $profitStatus,
                 'missingCostUnits' => $missingCostUnits,
             ];
-        });
+        };
 
-        $categoryVelocities = $results
+        // Compute benchmarks and total gross profit across all active products so
+        // single-product queries never distort category medians or expense allocation.
+        $benchmarkResults = $allProducts->map($mapProduct);
+        $results = $productId
+            ? $benchmarkResults->where('productId', $productId)->values()
+            : $benchmarkResults;
+
+        $categoryVelocities = $benchmarkResults
             ->groupBy(fn ($row) => $row['categoryName'] ?: 'Uncategorized')
             ->map(fn ($rows) => $rows->pluck('quantitySold')->filter(fn ($value) => $value > 0)->sort()->values());
         $medianForCategory = function ($categoryName) use ($categoryVelocities): ?float {
@@ -163,18 +180,22 @@ class RetailProductPerformanceAnalyzer
             return (float) $velocities->median();
         };
 
-        $enriched = $results->map(function ($row) use ($medianForCategory, $approvedExpenses, $results): array {
+        $totalPositiveGrossProfit = (float) $benchmarkResults->sum(fn ($item) => max(0, $item['grossProfit'] ?? 0));
+        $enriched = $results->map(function ($row) use ($medianForCategory, $approvedExpenses, $totalPositiveGrossProfit, $periodDays): array {
             $medianVelocity = $medianForCategory($row['categoryName']);
             $fastMoving = $row['quantitySold'] > 0
                 && ($medianVelocity === null || $row['quantitySold'] >= $medianVelocity);
             $slowMoving = $row['currentStock'] > 0
                 && ($row['quantitySold'] === 0 || ($medianVelocity !== null && $row['quantitySold'] < $medianVelocity));
+            // Only flag zero-sale stock as capital-locked when the observation window is at least 30 days.
             $capitalLocked = $row['currentStock'] > 0
-                && ($row['averageStockHoldingDays'] === null || $row['averageStockHoldingDays'] >= 60);
+                && (
+                    ($row['averageStockHoldingDays'] !== null && $row['averageStockHoldingDays'] >= 60)
+                    || ($row['averageStockHoldingDays'] === null && $periodDays >= 30)
+                );
 
-            $totalGrossProfit = (float) $results->sum(fn ($item) => $item['grossProfit'] ?? 0);
-            $allocatedExpense = $approvedExpenses > 0 && $totalGrossProfit > 0 && $row['grossProfit'] !== null
-                ? $approvedExpenses * max(0, $row['grossProfit']) / $totalGrossProfit
+            $allocatedExpense = $approvedExpenses > 0 && $totalPositiveGrossProfit > 0 && $row['grossProfit'] !== null && $row['grossProfit'] > 0
+                ? $approvedExpenses * $row['grossProfit'] / $totalPositiveGrossProfit
                 : 0.0;
             $netProfitContribution = $row['grossProfit'] !== null
                 ? $row['grossProfit'] - $allocatedExpense

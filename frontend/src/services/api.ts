@@ -62,6 +62,14 @@ export function clearApiCache(prefix?: string): void {
   }
 }
 
+export function invalidateAnalyticsCache(): void {
+  clearApiCache('/dashboard');
+  clearApiCache('/reports/risk-assessment');
+  clearApiCache('/risk/assessment-detailed');
+  clearApiCache('/analytics');
+  clearApiCache('/inventory/low-stock');
+}
+
 export const api = axios.create({
   baseURL: API_URL,
   timeout: 20000,

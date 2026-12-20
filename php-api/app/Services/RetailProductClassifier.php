@@ -47,12 +47,27 @@ class RetailProductClassifier
                 $reasons[] = 'Sales, profitability and inventory indicators are within the stable review range.';
             }
 
+            $recommendationAction = 'monitor';
             $recommendation = match ($classification) {
                 'high_performing' => 'Review available capital and supplier lead time before selectively increasing replenishment.',
                 'low_performing' => 'Reduce replenishment, review pricing and placement, and investigate declining demand.',
                 'high_risk' => 'Review product viability and consider stopping future purchases unless a documented recovery action exists.',
                 default => 'Continue selling and monitor demand, margin and stock movement.',
             };
+            if ($classification === 'high_performing') {
+                $recommendationAction = ($growth !== null && $growth >= 10) ? 'growth_opportunity' : 'continue_purchasing';
+            } elseif ($classification === 'low_performing') {
+                $recommendationAction = ($margin !== null && $margin < 5) ? 'poor_profitability' : 'reduce_quantity';
+            } elseif ($classification === 'high_risk') {
+                $recommendationAction = ($grossProfit !== null && $grossProfit < 0)
+                    ? 'temporarily_avoid'
+                    : (($holdingDays !== null && $holdingDays >= 90) ? 'inventory_loss_risk' : 'review_for_discontinuation');
+            }
+            $periodDays = (int) ($product['periodDays'] ?? 30);
+            if ($periodDays < 30 && $recommendationAction === 'review_for_discontinuation') {
+                $recommendationAction = 'reduce_quantity';
+                $recommendation = 'The selected period is shorter than 30 days. Review longer history, margin, and seasonality before reducing or discontinuing purchases.';
+            }
 
             $confidence = 'insufficient';
             if ($grossProfit !== null && $growth !== null && $holdingDays !== null) {
@@ -64,6 +79,7 @@ class RetailProductClassifier
             return $product + [
                 'classification' => $classification,
                 'classificationReasons' => $reasons,
+                'recommendationAction' => $recommendationAction,
                 'recommendation' => $recommendation,
                 'confidence' => $confidence,
             ];

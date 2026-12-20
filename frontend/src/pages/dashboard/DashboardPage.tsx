@@ -1,10 +1,12 @@
 import { useAuthStore } from '@/store'
+import { formatCurrency, getBusinessCurrency } from '../../utils/format'
 
 /**
  * Dashboard page component (placeholder)
  */
 const DashboardPage = () => {
   const { user, logout } = useAuthStore()
+  const currency = getBusinessCurrency()
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -24,7 +26,7 @@ const DashboardPage = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-6">
           <div className="card p-6">
             <div className="text-sm font-medium text-gray-600">Total Revenue</div>
-            <div className="text-2xl font-bold text-gray-900 mt-2">$0.00</div>
+            <div className="text-2xl font-bold text-gray-900 mt-2">{formatCurrency(0, currency)}</div>
             <div className="text-sm text-green-600 mt-1">+0% from last month</div>
           </div>
 

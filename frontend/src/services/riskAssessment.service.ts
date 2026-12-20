@@ -72,6 +72,49 @@ export interface RetailRiskAssessment {
   limitations: string[];
 }
 
+export interface MLExplanationFeature {
+  feature: string;
+  shap_value: number;
+  feature_value: number;
+  abs_importance: number;
+}
+
+export interface MLExplanation {
+  product_id: number;
+  product_name?: string;
+  risk_score: number;
+  expected_value: number;
+  method: string;
+  features: MLExplanationFeature[];
+}
+
+export interface MLExplainResult {
+  available: boolean;
+  reason?: string;
+  method: string;
+  explanations: MLExplanation[];
+}
+
+export interface MLPrediction {
+  product_id: number;
+  risk_score: number;
+  risk_level: string;
+  ml_raw_score?: number;
+  anomaly_detected: boolean;
+  anomaly_score?: number;
+  cluster_id?: number;
+  center_distance?: number;
+}
+
+export interface MLAssessmentResult {
+  available: boolean;
+  reason?: string;
+  method: string;
+  model_comparison?: unknown;
+  metrics?: unknown;
+  predictions: MLPrediction[];
+}
+
 export const riskAssessmentService = {
   async getAssessment(days: 7 | 30 | 90 | 365): Promise<RetailRiskAssessment> {
     return getCached(`/reports/risk-assessment:${days}`, async () => {
@@ -102,5 +145,19 @@ export const riskAssessmentService = {
       }>>(`/risk/assessment-detailed?period=${period}`);
       return response.data.data;
     });
+  },
+
+  async getMLAssessment(days: 7 | 30 | 90 | 365 = 30, method: 'random_forest' | 'xgboost' | 'ensemble' = 'ensemble') {
+    return getCached(`/risk/ml-assessment:${days}:${method}`, async () => {
+      const response = await api.post<ApiResponse<MLAssessmentResult>>('/risk/ml-assessment', { days, method });
+      return response.data.data;
+    }, 60000);
+  },
+
+  async getMLExplain(days: 7 | 30 | 90 | 365 = 30, method: 'random_forest' | 'xgboost' | 'ensemble' = 'ensemble') {
+    return getCached(`/risk/ml-explain:${days}:${method}`, async () => {
+      const response = await api.post<ApiResponse<MLExplainResult>>('/risk/ml-explain', { days, method });
+      return response.data.data;
+    }, 60000);
   },
 };

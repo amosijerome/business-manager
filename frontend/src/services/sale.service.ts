@@ -1,4 +1,4 @@
-import api, { clearApiCache, getCached } from './api';
+import api, { clearApiCache, getCached, invalidateAnalyticsCache } from './api';
 import type { ApiResponse } from '../types';
 
 export interface SaleItem {
@@ -86,9 +86,7 @@ export const saleService = {
   async create(data: CreateSaleData): Promise<SaleRecord> {
     const response = await api.post<ApiResponse<SaleRecord>>('/sales', data);
     clearApiCache('/sales');
-    clearApiCache('/dashboard');
-    clearApiCache('/reports/risk-assessment');
-    clearApiCache('/analytics');
+    invalidateAnalyticsCache();
     return response.data.data;
   },
   async getById(id: number): Promise<SaleRecord> {

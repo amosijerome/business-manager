@@ -84,7 +84,9 @@ export function Dashboard() {
     try {
       const [assessmentResult, detailedResult] = await Promise.all([
         riskAssessmentService.getAssessment(period),
-        riskAssessmentService.getDetailedRisk(period === 7 ? 'weekly' : period === 90 ? 'quarterly' : 'monthly'),
+        riskAssessmentService.getDetailedRisk(
+          period === 7 ? 'weekly' : period === 90 ? 'quarterly' : period === 365 ? 'yearly' : 'monthly'
+        ),
       ]);
       retryCount.current = 0;
       setAssessment(assessmentResult);
@@ -210,9 +212,9 @@ export function Dashboard() {
   const prioritizedProducts = products.filter((product) => product.riskLevel !== 'low');
   const liveKpis = intelligence?.kpis;
   const cards = [
-    { id: 'revenue', title: `Revenue · ${period} days`, value: liveKpis ? formatCurrency(liveKpis.salesRevenue, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.salesRevenue !== null ? `${intelligence.comparison.salesRevenue > 0 ? '+' : ''}${intelligence.comparison.salesRevenue?.toFixed(1)}% vs prior period` : 'No prior-period comparison', icon: ShoppingCart, color: 'bg-indigo-600' },
-    { id: 'purchases', title: 'Purchases', value: liveKpis ? formatCurrency(liveKpis.purchases, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.purchases !== null ? `${intelligence.comparison.purchases > 0 ? '+' : ''}${intelligence.comparison.purchases?.toFixed(1)}% vs prior period` : 'Recorded purchase orders', icon: Package, color: 'bg-sky-600' },
-    { id: 'expenses', title: 'Approved expenses', value: liveKpis ? formatCurrency(liveKpis.operatingExpenses, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.operatingExpenses !== null ? `${intelligence.comparison.operatingExpenses > 0 ? '+' : ''}${intelligence.comparison.operatingExpenses?.toFixed(1)}% vs prior period` : 'No prior-period comparison', icon: TrendingDown, color: 'bg-orange-600' },
+    { id: 'revenue', title: `Revenue · ${period} days`, value: liveKpis ? formatCurrency(liveKpis.salesRevenue, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.salesRevenue != null ? `${intelligence.comparison.salesRevenue > 0 ? '+' : ''}${intelligence.comparison.salesRevenue.toFixed(1)}% vs prior period` : 'No prior-period comparison', icon: ShoppingCart, color: 'bg-indigo-600' },
+    { id: 'purchases', title: 'Purchases', value: liveKpis ? formatCurrency(liveKpis.purchases, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.purchases != null ? `${intelligence.comparison.purchases > 0 ? '+' : ''}${intelligence.comparison.purchases.toFixed(1)}% vs prior period` : 'Recorded purchase orders', icon: Package, color: 'bg-sky-600' },
+    { id: 'expenses', title: 'Approved expenses', value: liveKpis ? formatCurrency(liveKpis.operatingExpenses, currency) : 'Unavailable', detail: liveKpis && intelligence?.comparison.operatingExpenses != null ? `${intelligence.comparison.operatingExpenses > 0 ? '+' : ''}${intelligence.comparison.operatingExpenses.toFixed(1)}% vs prior period` : 'No prior-period comparison', icon: TrendingDown, color: 'bg-orange-600' },
     { id: 'gross', title: 'Gross profit', value: liveKpis?.grossProfit === null ? 'Insufficient cost history' : liveKpis ? formatCurrency(liveKpis.grossProfit ?? 0, currency) : 'Unavailable', detail: 'Profit after recorded sale-time cost', icon: DollarSign, color: 'bg-emerald-600' },
     { id: 'net', title: 'Net profit', value: liveKpis?.netProfit === null ? 'Insufficient cost history' : liveKpis ? formatCurrency(liveKpis.netProfit ?? 0, currency) : 'Unavailable', detail: 'Gross profit less approved expenses', icon: DollarSign, color: 'bg-green-600' },
     { id: 'inventory', title: 'Inventory value', value: liveKpis ? formatCurrency(liveKpis.inventoryValue, currency) : 'Unavailable', detail: liveKpis?.inventoryValue === 0 ? 'No valued inventory recorded' : 'Filtered product inventory at cost', icon: Boxes, color: 'bg-blue-600' },
@@ -631,7 +633,7 @@ export function Dashboard() {
           </div>
           {detailedRisk.products.length > 0 && (
             <div className="mt-4 grid gap-3 lg:grid-cols-2">
-              {detailedRisk.products.slice(0, 6).map((product) => (
+              {[...detailedRisk.products].sort((a, b) => b.riskScore - a.riskScore).slice(0, 6).map((product) => (
                 <div key={product.productId} className="rounded-lg border border-gray-200 p-3">
                   <div className="flex items-start justify-between gap-3">
                     <p className="font-medium text-gray-900">{product.name}</p>

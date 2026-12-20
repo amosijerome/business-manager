@@ -59,7 +59,8 @@ class RetailReportController extends Controller
     {
         $filters = $this->filters($request);
         $sales = (clone $this->salesQuery($filters))
-            ->selectRaw('COALESCE(SUM(total_amount), 0) AS revenue')
+            ->selectRaw('COALESCE(SUM(subtotal - discount_amount), 0) AS revenue')
+            ->selectRaw('COALESCE(SUM(total_amount), 0) AS gross_revenue_with_tax')
             ->selectRaw('COALESCE(SUM(paid_amount), 0) AS payments_received')
             ->selectRaw('COALESCE(SUM(tax_amount), 0) AS tax_collected')
             ->selectRaw('COALESCE(SUM(subtotal - discount_amount), 0) AS taxable_sales')
@@ -81,21 +82,33 @@ class RetailReportController extends Controller
             ->whereBetween('expense_date', [$filters['start'], $filters['end']])
             ->when($filters['branchId'], fn ($query) => $query->where('branch_id', $filters['branchId']))
             ->sum('amount');
+        $refunds = (float) DB::table('sale_refunds as r')
+            ->join('sales as s', function ($join): void {
+                $join->on('s.id', '=', 'r.sale_id')->on('s.business_id', '=', 'r.business_id');
+            })
+            ->where('r.business_id', $filters['businessId'])
+            ->whereBetween('s.sale_date', [$filters['start'] . ' 00:00:00', $filters['end'] . ' 23:59:59'])
+            ->sum('r.amount');
         $currency = DB::table('businesses')->where('id', $filters['businessId'])->value('currency') ?: 'TZS';
         $revenue = (float) $sales->revenue;
         $costDataComplete = (float) $costs->missing_cost_units === 0.0
             && ($revenue === 0.0 || (int) $costs->line_count > 0);
-        $profit = $costDataComplete ? $revenue - (float) $costs->captured_cost - $expenses : null;
+        $grossProfit = $costDataComplete ? $revenue - (float) $costs->captured_cost : null;
+        $profit = $grossProfit !== null ? $grossProfit - $expenses : null;
 
         return $this->success([
-            'revenue' => $revenue,
-            'paymentsReceived' => (float) $sales->payments_received,
-            'taxCollected' => (float) $sales->tax_collected,
-            'taxableSales' => (float) $sales->taxable_sales,
+            'revenue' => round($revenue, 2),
+            'grossRevenueWithTax' => round((float) $sales->gross_revenue_with_tax, 2),
+            'costOfGoodsSold' => $costDataComplete ? round((float) $costs->captured_cost, 2) : null,
+            'grossProfit' => $grossProfit !== null ? round($grossProfit, 2) : null,
+            'paymentsReceived' => round((float) $sales->payments_received, 2),
+            'taxCollected' => round((float) $sales->tax_collected, 2),
+            'taxableSales' => round((float) $sales->taxable_sales, 2),
             'currency' => $currency,
-            'expenses' => $expenses,
-            'profit' => $profit,
-            'profitMargin' => $profit !== null && $revenue > 0 ? ($profit / $revenue) * 100 : null,
+            'expenses' => round($expenses, 2),
+            'refunds' => round($refunds, 2),
+            'profit' => $profit !== null ? round($profit, 2) : null,
+            'profitMargin' => $profit !== null && $revenue > 0 ? round(($profit / $revenue) * 100, 4) : null,
             'costDataComplete' => $costDataComplete,
             'missingCostUnits' => (int) $costs->missing_cost_units,
         ], 'Financial summary retrieved');
@@ -130,6 +143,7 @@ class RetailReportController extends Controller
     public function salesByProduct(Request $request): JsonResponse
     {
         $filters = $this->filters($request);
+        $lineNetRevenueSql = 'CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) ELSE 0 END ELSE si.total_price END';
         $rows = DB::table('sale_items as si')
             ->join('sales as s', function ($join): void {
                 $join->on('s.id', '=', 'si.sale_id')->on('s.business_id', '=', 'si.business_id');
@@ -140,7 +154,7 @@ class RetailReportController extends Controller
             ->where('s.business_id', $filters['businessId'])->where('s.status', 'completed')
             ->whereBetween('s.sale_date', [$filters['start'] . ' 00:00:00', $filters['end'] . ' 23:59:59'])
             ->when($filters['branchId'], fn ($query) => $query->where('s.branch_id', $filters['branchId']))
-            ->selectRaw("p.name AS product_name, SUM(si.quantity) AS units_sold, SUM(si.total_price) AS revenue, CASE WHEN SUM(CASE WHEN si.unit_cost IS NULL THEN si.quantity ELSE 0 END) > 0 OR SUM(si.total_price) = 0 THEN NULL ELSE ((SUM(si.total_price) - SUM(si.unit_cost * si.quantity)) / SUM(si.total_price)) * 100 END AS profit_margin")
+            ->selectRaw("p.name AS product_name, SUM(si.quantity) AS units_sold, SUM({$lineNetRevenueSql}) AS revenue, CASE WHEN SUM(CASE WHEN si.unit_cost IS NULL THEN si.quantity ELSE 0 END) > 0 OR SUM({$lineNetRevenueSql}) = 0 THEN NULL ELSE ((SUM({$lineNetRevenueSql}) - SUM(si.unit_cost * si.quantity)) / SUM({$lineNetRevenueSql})) * 100 END AS profit_margin")
             ->groupBy('p.id', 'p.name')->orderByDesc('revenue')->get();
         return $this->success($rows, 'Sales by product retrieved');
     }
@@ -214,12 +228,8 @@ class RetailReportController extends Controller
         return $this->success([
             'incomeStatement' => [
                 'revenue' => (float) $summary['revenue'],
-                'costOfGoodsSold' => (float) $summary['revenue'] - (float) (($summary['profit'] ?? null) !== null
-                    ? $summary['profit'] + (float) $summary['expenses']
-                    : 0),
-                'grossProfit' => (float) (($summary['profit'] ?? null) !== null
-                    ? $summary['profit'] + (float) $summary['expenses']
-                    : $summary['revenue']),
+                'costOfGoodsSold' => $summary['costDataComplete'] ? (float) ($summary['costOfGoodsSold'] ?? 0) : null,
+                'grossProfit' => $summary['costDataComplete'] ? (float) ($summary['grossProfit'] ?? 0) : null,
                 'operatingExpenses' => (float) $summary['expenses'],
                 'netProfit' => $summary['profit'],
                 'profitMargin' => $summary['profitMargin'],
@@ -282,6 +292,7 @@ class RetailReportController extends Controller
                 })
                 ->where('e.business_id', $filters['businessId'])
                 ->whereBetween('e.expense_date', [$filters['start'], $filters['end']])
+                ->when($filters['branchId'], fn ($query) => $query->where('e.branch_id', $filters['branchId']))
                 ->get([
                     'e.expense_number',
                     'e.expense_date',
@@ -302,7 +313,7 @@ class RetailReportController extends Controller
             if ($rows) {
                 fputcsv($stream, array_keys((array) reset($rows)));
                 foreach ($rows as $row) {
-                    fputcsv($stream, array_values((array) $row));
+                    fputcsv($stream, array_map([$this, 'sanitizeCsvCell'], array_values((array) $row)));
                 }
             }
             rewind($stream);
@@ -335,6 +346,7 @@ class RetailReportController extends Controller
             return [];
         }
         return DB::table('risk_assessments')->where('business_id', $filters['businessId'])
+            ->when($filters['branchId'] && Schema::hasColumn('risk_assessments', 'branch_id'), fn ($q) => $q->where('branch_id', $filters['branchId']))
             ->orderByDesc('assessment_date')
             ->limit(500)
             ->get(['assessment_date', 'overall_score', 'overall_level', 'category_scores', 'recommendations'])
@@ -345,6 +357,93 @@ class RetailReportController extends Controller
                 'categoryScores' => $row->category_scores,
                 'recommendations' => $row->recommendations,
             ])->all();
+    }
+
+    public function paymentReconciliation(Request $request): JsonResponse
+    {
+        $filters = $this->filters($request, false);
+        $hasCustomerPayments = Schema::hasTable('customer_payments');
+        $hasSupplierPayments = Schema::hasTable('supplier_payments');
+        $hasPurchaseOrders = Schema::hasTable('purchase_orders');
+
+        $customerPayments = $hasCustomerPayments
+            ? DB::table('customer_payments')->where('business_id', $filters['businessId'])
+                ->select('customer_id', DB::raw('SUM(CASE WHEN sale_id IS NULL THEN amount ELSE 0 END) AS paid_unlinked'))
+                ->groupBy('customer_id')
+            : null;
+        $customerReceivables = DB::table('sales')
+            ->where('business_id', $filters['businessId'])
+            ->where('status', '!=', 'returned')
+            ->whereNotNull('customer_id')
+            ->select('customer_id', DB::raw('SUM(balance) AS outstanding'))
+            ->groupBy('customer_id');
+
+        $customers = DB::table('customers as c')
+            ->leftJoinSub($customerReceivables, 'r', fn ($join) => $join->on('c.id', '=', 'r.customer_id'))
+            ->when($customerPayments, fn ($query, $sub) => $query->leftJoinSub($sub, 'p', fn ($join) => $join->on('c.id', '=', 'p.customer_id')), fn ($query) => $query)
+            ->where('c.business_id', $filters['businessId'])
+            ->select(
+                'c.id',
+                'c.full_name',
+                'c.balance',
+                DB::raw('COALESCE(r.outstanding, 0) AS outstanding_sales'),
+                DB::raw('COALESCE(p.paid_unlinked, 0) AS payments_received'),
+                DB::raw('ROUND(c.balance - (COALESCE(r.outstanding, 0) - COALESCE(p.paid_unlinked, 0)), 2) AS discrepancy')
+            )
+            ->orderByDesc('c.balance')
+            ->get()
+            ->map(fn ($row): array => [
+                'customerId' => (int) $row->id,
+                'customerName' => $row->full_name,
+                'balance' => (float) $row->balance,
+                'outstandingSales' => (float) $row->outstanding_sales,
+                'paymentsReceived' => (float) $row->payments_received,
+                'discrepancy' => (float) $row->discrepancy,
+                'reconciled' => abs((float) $row->discrepancy) < 0.01,
+            ])->all();
+
+        $supplierPayments = $hasSupplierPayments
+            ? DB::table('supplier_payments')->where('business_id', $filters['businessId'])
+                ->select('supplier_id', DB::raw('SUM(amount) AS paid'))
+                ->groupBy('supplier_id')
+            : null;
+        $openPurchaseOrders = $hasPurchaseOrders
+            ? DB::table('purchase_orders')
+                ->where('business_id', $filters['businessId'])
+                ->where('status', '!=', 'received')
+                ->select('supplier_id', DB::raw('COUNT(*) AS open_orders'), DB::raw('SUM(total_amount) AS open_total'))
+                ->groupBy('supplier_id')
+            : null;
+
+        $suppliers = DB::table('suppliers as s')
+            ->leftJoinSub($openPurchaseOrders, 'po', fn ($join) => $join->on('s.id', '=', 'po.supplier_id'))
+            ->when($supplierPayments, fn ($query, $sub) => $query->leftJoinSub($sub, 'p', fn ($join) => $join->on('s.id', '=', 'p.supplier_id')), fn ($query) => $query)
+            ->where('s.business_id', $filters['businessId'])
+            ->select(
+                's.id',
+                's.name',
+                's.balance',
+                DB::raw('COALESCE(p.paid, 0) AS payments_received'),
+                DB::raw('COALESCE(po.open_orders, 0) AS open_purchase_orders'),
+                DB::raw('COALESCE(po.open_total, 0) AS open_purchase_total')
+            )
+            ->orderByDesc('s.balance')
+            ->get()
+            ->map(fn ($row): array => [
+                'supplierId' => (int) $row->id,
+                'supplierName' => $row->name,
+                'balance' => (float) $row->balance,
+                'paymentsReceived' => (float) $row->payments_received,
+                'openPurchaseOrders' => (int) $row->open_purchase_orders,
+                'openPurchaseTotal' => (float) $row->open_purchase_total,
+            ])->all();
+
+        return $this->success([
+            'customers' => $customers,
+            'suppliers' => $suppliers,
+            'customerDiscrepancies' => count(array_filter($customers, fn (array $row): bool => !$row['reconciled'])),
+            'supplierPaymentsReceived' => array_sum(array_column($suppliers, 'payments_received')),
+        ], 'Payment reconciliation retrieved');
     }
 
     private function filters(Request $request, bool $includeDates = true): array
@@ -374,6 +473,14 @@ class RetailReportController extends Controller
             ->where('status', 'completed')
             ->whereBetween('sale_date', [$filters['start'] . ' 00:00:00', $filters['end'] . ' 23:59:59'])
             ->when($filters['branchId'], fn ($query) => $query->where('branch_id', $filters['branchId']));
+    }
+
+    private function sanitizeCsvCell(mixed $value): mixed
+    {
+        if (is_string($value) && $value !== '' && in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'" . $value;
+        }
+        return $value;
     }
 
     private function success(mixed $data, string $message): JsonResponse

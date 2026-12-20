@@ -568,8 +568,11 @@ class RetailApiController extends Controller
                     if (!$sale) {
                         throw new \DomainException('Sale not found for this customer.');
                     }
-                    $newPaid = min((float) $sale->total_amount, (float) $sale->paid_amount + $amount);
-                    $newBalance = max(0, (float) $sale->total_amount - $newPaid);
+                    if ($amount > round((float) $sale->balance, 2)) {
+                        throw new \DomainException('Payment cannot exceed the selected sale balance.');
+                    }
+                    $newPaid = round(min((float) $sale->total_amount, (float) $sale->paid_amount + $amount), 2);
+                    $newBalance = max(0, round((float) $sale->total_amount - $newPaid, 2));
                     DB::table('sales')->where('id', $sale->id)->update([
                         'paid_amount' => $newPaid,
                         'balance' => $newBalance,
@@ -1229,12 +1232,18 @@ class RetailApiController extends Controller
             ->where('id', $data['categoryId'])->where('business_id', $user->business_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Category does not belong to this business'], 422);
         }
-        $duplicate = DB::table('products')->where(function ($query) use ($data): void {
-            $query->where('product_code', $data['productCode']);
-            if (!empty($data['sku'])) {
-                $query->orWhere('sku', $data['sku']);
-            }
-        })->exists();
+        if (!empty($data['supplierId']) && !DB::table('suppliers')
+            ->where('id', $data['supplierId'])->where('business_id', $user->business_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Supplier does not belong to this business'], 422);
+        }
+        $duplicate = DB::table('products')
+            ->where('business_id', $user->business_id)
+            ->where(function ($query) use ($data): void {
+                $query->where('product_code', $data['productCode']);
+                if (!empty($data['sku'])) {
+                    $query->orWhere('sku', $data['sku']);
+                }
+            })->exists();
         if ($duplicate) {
             return response()->json(['success' => false, 'message' => 'Product code or SKU already exists'], 409);
         }
@@ -1321,7 +1330,7 @@ class RetailApiController extends Controller
                     ->where('id', $item['categoryId'])->where('business_id', $user->business_id)->exists()) {
                     throw new \DomainException("Row " . ($index + 1) . " has a category outside this business.");
                 }
-                if (!empty($item['sku']) && DB::table('products')->where('sku', $item['sku'])->exists()) {
+                if (!empty($item['sku']) && DB::table('products')->where('business_id', $user->business_id)->where('sku', $item['sku'])->exists()) {
                     throw new \DomainException("SKU {$item['sku']} already exists.");
                 }
                 $stock = (int) ($item['currentStock'] ?? 0);
@@ -1404,7 +1413,12 @@ class RetailApiController extends Controller
             ->where('id', $data['categoryId'])->where('business_id', $user->business_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Category does not belong to this business'], 422);
         }
+        if (!empty($data['supplierId']) && !DB::table('suppliers')
+            ->where('id', $data['supplierId'])->where('business_id', $user->business_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Supplier does not belong to this business'], 422);
+        }
         $duplicate = DB::table('products')
+            ->where('business_id', $user->business_id)
             ->where('id', '<>', $id)
             ->where(function ($query) use ($data): void {
                 $query->where('product_code', $data['productCode']);
@@ -1704,6 +1718,16 @@ class RetailApiController extends Controller
                 $supplier = DB::table('suppliers')->where('id', $id)->where('business_id', $user->business_id)->lockForUpdate()->first();
                 if (!$supplier) {
                     throw new \DomainException('Supplier not found');
+                }
+                if (!empty($data['purchaseOrderId'])) {
+                    $poExists = DB::table('purchase_orders')
+                        ->where('id', $data['purchaseOrderId'])
+                        ->where('business_id', $user->business_id)
+                        ->where('supplier_id', $id)
+                        ->exists();
+                    if (!$poExists) {
+                        throw new \DomainException('Purchase order not found for this supplier.');
+                    }
                 }
                 $amount = (float) $data['amount'];
                 if ($amount > (float) $supplier->balance) {
@@ -2351,6 +2375,134 @@ class RetailApiController extends Controller
         return $this->success($result, 'Inventory exception recorded', 201);
     }
 
+    public function inventoryAlerts(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'severity' => ['sometimes', 'in:low,medium,high,critical'],
+            'isResolved' => ['sometimes', 'boolean'],
+            'alertType' => ['sometimes', 'string', 'max:50'],
+        ]);
+        $user = $this->user($request);
+        if (!Schema::hasTable('inventory_alerts')) {
+            return $this->success(['data' => [], 'pagination' => ['page' => 1, 'limit' => 20, 'total' => 0, 'totalPages' => 0]], 'Inventory alerts table not available');
+        }
+        $page = $validated['page'] ?? 1;
+        $limit = $validated['limit'] ?? 20;
+        $query = DB::table('inventory_alerts')->where('business_id', $user->business_id);
+        if (!empty($validated['severity'])) {
+            $query->where('severity', $validated['severity']);
+        }
+        if (isset($validated['isResolved'])) {
+            $query->where('is_resolved', $validated['isResolved'] ? 1 : 0);
+        }
+        if (!empty($validated['alertType'])) {
+            $query->where('alert_type', $validated['alertType']);
+        }
+        if ($user->branch_id) {
+            $query->where(function ($q) use ($user): void {
+                $q->whereNull('branch_id')->orWhere('branch_id', $user->branch_id);
+            });
+        }
+        $total = (clone $query)->count();
+        $rows = $query->orderByDesc('created_at')
+            ->offset(($page - 1) * $limit)
+            ->limit($limit)
+            ->get(['id', 'business_id', 'branch_id', 'product_id', 'alert_type', 'severity', 'title', 'message', 'is_resolved', 'resolved_at', 'created_at'])
+            ->map(fn ($row): array => [
+                'id' => (int) $row->id,
+                'businessId' => (int) $row->business_id,
+                'branchId' => $row->branch_id ? (int) $row->branch_id : null,
+                'productId' => $row->product_id ? (int) $row->product_id : null,
+                'alertType' => $row->alert_type,
+                'severity' => $row->severity,
+                'title' => $row->title,
+                'message' => $row->message,
+                'isResolved' => (bool) $row->is_resolved,
+                'resolvedAt' => $row->resolved_at,
+                'createdAt' => $row->created_at,
+            ]);
+
+        return $this->success([
+            'data' => $rows,
+            'pagination' => ['page' => $page, 'limit' => $limit, 'total' => $total, 'totalPages' => (int) ceil($total / $limit)],
+        ], 'Inventory alerts retrieved');
+    }
+
+    public function createInventoryAlert(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'productId' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'branchId' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'alertType' => ['required', 'string', 'max:50'],
+            'severity' => ['required', 'in:low,medium,high,critical'],
+            'title' => ['required', 'string', 'min:2', 'max:200'],
+            'message' => ['required', 'string', 'min:2', 'max:2000'],
+        ]);
+        $user = $this->user($request);
+        if (!Schema::hasTable('inventory_alerts')) {
+            return response()->json(['success' => false, 'message' => 'Inventory alerts table not available'], 503);
+        }
+        if (!empty($validated['productId']) && !DB::table('products')->where('id', $validated['productId'])->where('business_id', $user->business_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Product does not belong to this business'], 422);
+        }
+        if (!empty($validated['branchId'])) {
+            $branch = DB::table('branches')->where('id', $validated['branchId'])->where('business_id', $user->business_id)->where('status', 'active')->first();
+            if (!$branch) {
+                return response()->json(['success' => false, 'message' => 'Branch does not belong to this business or is inactive'], 422);
+            }
+        }
+        $now = now();
+        $id = DB::table('inventory_alerts')->insertGetId([
+            'business_id' => $user->business_id,
+            'branch_id' => $validated['branchId'] ?? null,
+            'product_id' => $validated['productId'] ?? null,
+            'alert_type' => trim($validated['alertType']),
+            'severity' => $validated['severity'],
+            'title' => trim($validated['title']),
+            'message' => trim($validated['message']),
+            'is_resolved' => 0,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $alert = DB::table('inventory_alerts')->where('id', $id)->first();
+        return $this->success([
+            'id' => (int) $alert->id,
+            'businessId' => (int) $alert->business_id,
+            'branchId' => $alert->branch_id ? (int) $alert->branch_id : null,
+            'productId' => $alert->product_id ? (int) $alert->product_id : null,
+            'alertType' => $alert->alert_type,
+            'severity' => $alert->severity,
+            'title' => $alert->title,
+            'message' => $alert->message,
+            'isResolved' => (bool) $alert->is_resolved,
+            'createdAt' => $alert->created_at,
+        ], 'Inventory alert created', 201);
+    }
+
+    public function resolveInventoryAlert(Request $request, int $id): JsonResponse
+    {
+        $user = $this->user($request);
+        if (!Schema::hasTable('inventory_alerts')) {
+            return response()->json(['success' => false, 'message' => 'Inventory alerts table not available'], 503);
+        }
+        $updated = DB::table('inventory_alerts')
+            ->where('id', $id)
+            ->where('business_id', $user->business_id)
+            ->where('is_resolved', 0)
+            ->update([
+                'is_resolved' => 1,
+                'resolved_at' => now(),
+                'resolved_by' => $user->id,
+                'updated_at' => now(),
+            ]);
+        if (!$updated) {
+            return response()->json(['success' => false, 'message' => 'Inventory alert not found or already resolved'], 404);
+        }
+        return $this->success(null, 'Inventory alert resolved');
+    }
+
     public function transactionHistory(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -2391,9 +2543,9 @@ class RetailApiController extends Controller
             ->when($start, fn ($q) => $q->whereDate('expense_date', '>=', $start))
             ->when($end, fn ($q) => $q->whereDate('expense_date', '<=', $end))
             ->orderByDesc('expense_date')->limit($limit)
-            ->get(['id', 'expense_date', 'amount', 'approval_status'])
+            ->get(['id', 'expense_number', 'expense_date', 'amount', 'approval_status'])
             ->each(fn ($row) => $transactions[] = [
-                'type' => 'expense', 'id' => (int) $row->id, 'reference' => 'EXP-' . $row->id,
+                'type' => 'expense', 'id' => (int) $row->id, 'reference' => $row->expense_number ?: ('EXP-' . $row->id),
                 'date' => $row->expense_date, 'amount' => (float) $row->amount, 'status' => $row->approval_status,
             ]);
 
@@ -2405,10 +2557,15 @@ class RetailApiController extends Controller
     {
         $data = $request->validate([
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
+            'refundMethod' => ['nullable', 'in:cash,bank,mobile_money,card,other'],
+            'refundReference' => ['nullable', 'string', 'max:100'],
         ]);
         $user = $this->user($request);
         try {
             $result = DB::transaction(function () use ($data, $user, $id): array {
+                $refundMethod = $data['refundMethod'] ?? null;
+                $refundId = null;
+                $refundAmount = 0.0;
                 $sale = DB::table('sales')
                     ->where('id', $id)
                     ->where('business_id', $user->business_id)
@@ -2424,6 +2581,23 @@ class RetailApiController extends Controller
                     ->where('business_id', $user->business_id)
                     ->get();
                 $now = now();
+                if ($refundMethod !== null) {
+                    $refundAmount = round((float) $sale->paid_amount, 2);
+                    if ($refundAmount > 0) {
+                        $refundId = DB::table('sale_refunds')->insertGetId([
+                            'business_id' => $user->business_id,
+                            'sale_id' => (int) $sale->id,
+                            'amount' => $refundAmount,
+                            'refund_method' => $refundMethod,
+                            'reference' => $data['refundReference'] ?? null,
+                            'notes' => 'Refund for returned sale ' . $sale->sale_number,
+                            'created_by' => $user->id,
+                            'refunded_at' => $now,
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                    }
+                }
                 foreach ($items as $item) {
                     $inventory = DB::table('inventory')
                         ->where('business_id', $user->business_id)
@@ -2474,16 +2648,21 @@ class RetailApiController extends Controller
                 if ($sale->customer_id) {
                     $outstanding = (float) $sale->balance;
                     if ($outstanding > 0) {
-                        DB::table('customers')->where('id', $sale->customer_id)
+                        $customer = DB::table('customers')->where('id', $sale->customer_id)
                             ->where('business_id', $user->business_id)
-                            ->decrement('balance', $outstanding);
+                            ->lockForUpdate()->first();
+                        if ($customer) {
+                            DB::table('customers')->where('id', $sale->customer_id)
+                                ->where('business_id', $user->business_id)
+                                ->update(['balance' => max(0, round((float) $customer->balance - $outstanding, 2)), 'updated_at' => $now]);
+                        }
                     }
                 }
                 DB::table('sales')->where('id', $sale->id)->update([
                     'status' => 'returned',
                     'balance' => 0,
                     'paid_amount' => 0,
-                    'payment_status' => 'paid',
+                    'payment_status' => $refundAmount > 0 ? 'refunded' : 'paid',
                     'notes' => trim(($sale->notes ? $sale->notes . "\n" : '') . 'Return: ' . $data['reason']),
                     'updated_at' => $now,
                 ]);
@@ -2491,6 +2670,9 @@ class RetailApiController extends Controller
                     'saleId' => (int) $sale->id,
                     'status' => 'returned',
                     'returnedAmount' => (float) $sale->total_amount,
+                    'refundId' => $refundId ? (int) $refundId : null,
+                    'refundAmount' => $refundAmount,
+                    'refundMethod' => $refundMethod,
                     'itemsRestocked' => $items->count(),
                     'recordedAt' => $now->toISOString(),
                     'reason' => $data['reason'],
@@ -2695,20 +2877,21 @@ class RetailApiController extends Controller
                     $subtotal += $totalPrice;
                 }
 
-                $discountAmount = (float) ($data['discountAmount'] ?? 0);
+                $subtotal = round($subtotal, 2);
+                $discountAmount = round((float) ($data['discountAmount'] ?? 0), 2);
                 if ($discountAmount === 0.0 && !empty($data['discountPercent'])) {
-                    $discountAmount = $subtotal * ((float) $data['discountPercent'] / 100);
+                    $discountAmount = round($subtotal * ((float) $data['discountPercent'] / 100), 2);
                 }
-                $taxAmount = (float) ($data['taxAmount'] ?? 0);
+                $taxAmount = round((float) ($data['taxAmount'] ?? 0), 2);
                 if ($discountAmount > $subtotal) {
                     throw new \DomainException('Discount cannot exceed the subtotal.');
                 }
-                $totalAmount = $subtotal - $discountAmount + $taxAmount;
-                $paidAmount = (float) $data['paidAmount'];
+                $totalAmount = round($subtotal - $discountAmount + $taxAmount, 2);
+                $paidAmount = round((float) $data['paidAmount'], 2);
                 if ($paidAmount > $totalAmount) {
                     throw new \DomainException('Amount paid cannot exceed the sale total.');
                 }
-                $balance = $totalAmount - $paidAmount;
+                $balance = round(max(0.0, $totalAmount - $paidAmount), 2);
                 if ($balance > 0 && empty($data['customerId'])) {
                     throw new \DomainException('Select a customer to record an outstanding balance.');
                 }
@@ -2850,7 +3033,9 @@ class RetailApiController extends Controller
         $classified = $classifier->classify([$row])[0];
 
         $salesHistory = DB::table('sales as s')
-            ->join('sale_items as si', 'si.sale_id', '=', 's.id')
+            ->join('sale_items as si', function ($join): void {
+                $join->on('si.sale_id', '=', 's.id')->on('si.business_id', '=', 's.business_id');
+            })
             ->where('s.business_id', $user->business_id)
             ->where('si.product_id', $id)
             ->where('s.status', 'completed')
@@ -2862,7 +3047,9 @@ class RetailApiController extends Controller
             ->all();
 
         $purchaseHistory = DB::table('purchase_orders as po')
-            ->join('purchase_order_items as poi', 'poi.purchase_order_id', '=', 'po.id')
+            ->join('purchase_order_items as poi', function ($join): void {
+                $join->on('poi.purchase_order_id', '=', 'po.id')->on('poi.business_id', '=', 'po.business_id');
+            })
             ->where('po.business_id', $user->business_id)
             ->where('poi.product_id', $id)
             ->when($user->branch_id, fn ($q) => $q->where('po.branch_id', $user->branch_id))
@@ -3020,10 +3207,10 @@ class RetailApiController extends Controller
             'yearly', '365' => 365,
             default => 30,
         };
-        $rows = $ids->map(function ($id) use ($analyzer, $request, $periodDays): array {
-            $result = $analyzer->analyze($this->user($request), $periodDays, $id);
-            return $result['products'][0] ?? null;
-        })->filter()->values();
+        $fullAnalysis = $analyzer->analyze($this->user($request), $periodDays);
+        $rows = collect($fullAnalysis['products'])
+            ->filter(fn (array $row): bool => $ids->contains($row['productId']))
+            ->values();
         return $this->success([
             'periodDays' => $periodDays,
             'products' => $rows,
@@ -3079,6 +3266,7 @@ class RetailApiController extends Controller
             ->where('business_id', $user->business_id)
             ->where('approval_status', 'approved')
             ->where('expense_date', '>=', $start->toDateString())
+            ->where('expense_date', '<', $endExclusive->toDateString())
             ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id));
         $expensesByDay = (clone $expenseQuery)
             ->selectRaw('expense_date AS activity_date')
@@ -3112,36 +3300,42 @@ class RetailApiController extends Controller
             ->where('order_date', '>=', $start->toDateString())
             ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id));
         $totalPurchases = (float) (clone $purchaseQuery)->sum('total_amount');
-        $totalSales = (float) (clone $salesQuery)->sum(DB::raw('subtotal - discount_amount'));
         $totalExpenses = (float) (clone $expenseQuery)->sum('amount');
 
         $performance = $performanceAnalyzer->analyze($this->user($request), $days, $productId);
         $products = collect($performance['products']);
-        if (!empty($validated['categoryId'])) {
-            $categoryName = DB::table('categories')->where('id', $validated['categoryId'])
+        $categoryId = !empty($validated['categoryId']) ? (int) $validated['categoryId'] : null;
+        if ($categoryId) {
+            $categoryName = DB::table('categories')->where('id', $categoryId)
                 ->where('business_id', $user->business_id)->value('name');
             if ($categoryName) {
                 $products = $products->filter(fn ($row) => $row['categoryName'] === $categoryName);
             }
         }
-        $rankedProfit = $products->filter(fn ($row) => $row['grossProfit'] !== null)
-            ->sortByDesc('grossProfit')->take(10)->values();
+        $totalSales = ($productId || $categoryId)
+            ? (float) $products->sum('revenue')
+            : (float) (clone $salesQuery)->sum(DB::raw('subtotal - discount_amount'));
+
+        $allProfitableOrLoss = $products->filter(fn ($row) => $row['grossProfit'] !== null)->values();
+        $rankedProfit = $allProfitableOrLoss->sortByDesc('grossProfit')->values();
         $best = $rankedProfit->take(5)->map(fn ($row) => [
             'productId' => $row['productId'],
             'name' => $row['name'],
             'revenue' => $row['revenue'],
             'grossProfit' => $row['grossProfit'],
             'grossMarginPercent' => $row['grossMarginPercent'],
-        ]);
-        $worst = $rankedProfit->sortBy('grossProfit')->take(5)->map(fn ($row) => [
+        ])->values();
+        $worst = $allProfitableOrLoss->sortBy('grossProfit')->take(5)->map(fn ($row) => [
             'productId' => $row['productId'],
             'name' => $row['name'],
             'revenue' => $row['revenue'],
             'grossProfit' => $row['grossProfit'],
             'grossMarginPercent' => $row['grossMarginPercent'],
-        ]);
+        ])->values();
 
-        $grossProfit = $performance['summary']['totalGrossProfit'] ?? null;
+        $grossProfit = ($productId || $categoryId)
+            ? ($products->contains(fn ($row) => $row['costOfGoodsSold'] === null) ? null : round((float) $products->sum('grossProfit'), 2))
+            : ($performance['summary']['totalGrossProfit'] ?? null);
         $netProfit = $grossProfit !== null ? $grossProfit - $totalExpenses : null;
         $inventoryValue = (float) $products->sum('inventoryValue');
 
@@ -3223,8 +3417,10 @@ class RetailApiController extends Controller
             })
             ->where('p.business_id', $user->business_id)
             ->where('p.status', 'active')
-            ->whereRaw('COALESCE(i.quantity, 0) <= p.reorder_level')
             ->where('p.reorder_level', '>', 0)
+            ->groupBy('p.id', 'p.reorder_level')
+            ->havingRaw('COALESCE(SUM(i.quantity), 0) <= p.reorder_level')
+            ->get(['p.id'])
             ->count();
         if ($lowStockCount > 0) {
             array_unshift($alerts, [
@@ -3312,7 +3508,7 @@ class RetailApiController extends Controller
                 'slowMoving' => $products->where('slowMoving', true)->count(),
                 'capitalLocked' => $products->where('capitalLocked', true)->count(),
                 'lossProducts' => $products->where('profitStatus', 'loss')->count(),
-                'highRiskProducts' => $products->where('capitalLocked', true)->count(),
+                'highRiskProducts' => $products->filter(fn ($row) => $row['capitalLocked'] === true || $row['profitStatus'] === 'loss')->count(),
             ],
             'limitations' => $performance['limitations'],
         ]);
@@ -3341,20 +3537,26 @@ class RetailApiController extends Controller
     public function dataQualitySummary(Request $request): JsonResponse
     {
         $user = $this->user($request);
-        $missingCostUnits = (int) DB::table('sale_items')
-            ->where('business_id', $user->business_id)
-            ->whereNull('unit_cost')
-            ->count();
+        $missingCostUnits = (int) DB::table('sale_items as si')
+            ->join('sales as s', function ($join): void {
+                $join->on('s.id', '=', 'si.sale_id')->on('s.business_id', '=', 'si.business_id');
+            })
+            ->where('si.business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('s.branch_id', $user->branch_id))
+            ->whereNull('si.unit_cost')
+            ->sum('si.quantity');
         $pendingExpenses = (int) DB::table('expenses')
             ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
             ->where('approval_status', 'pending')
             ->count();
-        $duplicateNumbers = (int) DB::table('sales')
+        $duplicateSubquery = DB::table('sales')
             ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
             ->select('sale_number')
             ->groupBy('sale_number')
-            ->havingRaw('COUNT(*) > 1')
-            ->count();
+            ->havingRaw('COUNT(*) > 1');
+        $duplicateNumbers = (int) DB::query()->fromSub($duplicateSubquery, 'duplicate_sales')->count();
 
         $values = DB::table('sales')
             ->where('business_id', $user->business_id)
@@ -3368,19 +3570,37 @@ class RetailApiController extends Controller
         $outlierCount = 0;
         if (count($values) >= 8) {
             sort($values);
-            $median = count($values) % 2
-                ? $values[intdiv(count($values), 2)]
-                : ($values[intdiv(count($values), 2) - 1] + $values[intdiv(count($values), 2)]) / 2;
+            $count = count($values);
+            $median = $count % 2
+                ? $values[intdiv($count, 2)]
+                : ($values[intdiv($count, 2) - 1] + $values[intdiv($count, 2)]) / 2;
             $deviations = array_map(fn ($value) => abs($value - $median), $values);
             sort($deviations);
-            $mad = count($deviations) % 2
-                ? $deviations[intdiv(count($deviations), 2)]
-                : ($deviations[intdiv(count($deviations), 2) - 1] + $deviations[intdiv(count($deviations), 2)]) / 2;
+            $mad = $count % 2
+                ? $deviations[intdiv($count, 2)]
+                : ($deviations[intdiv($count, 2) - 1] + $deviations[intdiv($count, 2)]) / 2;
             if ($mad > 0) {
                 foreach ($values as $value) {
                     $score = 0.6745 * ($value - $median) / $mad;
                     if (abs($score) >= 3.5) {
                         $outlierCount++;
+                    }
+                }
+            } else {
+                $q1 = $values[(int) floor(($count - 1) * 0.25)];
+                $q3 = $values[(int) floor(($count - 1) * 0.75)];
+                $iqr = $q3 - $q1;
+                if ($iqr > 0) {
+                    foreach ($values as $value) {
+                        if ($value < $q1 - 1.5 * $iqr || $value > $q3 + 1.5 * $iqr) {
+                            $outlierCount++;
+                        }
+                    }
+                } else {
+                    foreach ($values as $value) {
+                        if (abs($value - $median) > 0.00001) {
+                            $outlierCount++;
+                        }
                     }
                 }
             }
@@ -3414,8 +3634,18 @@ class RetailApiController extends Controller
         $start = $today->copy()->subDays($historyDays - 1);
         $endExclusive = $today->copy()->addDay();
 
-        $salesRows = DB::table('sales as s')
-            ->leftJoin('sale_items as si', function ($join): void {
+        // Query sales headers and sale_items separately so multi-line sales never duplicate revenue.
+        $salesSummary = DB::table('sales')
+            ->where('business_id', $user->business_id)
+            ->where('status', 'completed')
+            ->where('sale_date', '>=', $start)
+            ->where('sale_date', '<', $endExclusive)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
+            ->selectRaw('COALESCE(SUM(subtotal - discount_amount), 0) AS sales, COUNT(*) AS sales_count')
+            ->first();
+
+        $cogsSummary = DB::table('sales as s')
+            ->join('sale_items as si', function ($join): void {
                 $join->on('si.sale_id', '=', 's.id')
                     ->on('si.business_id', '=', 's.business_id');
             })
@@ -3424,15 +3654,13 @@ class RetailApiController extends Controller
             ->where('s.sale_date', '>=', $start)
             ->where('s.sale_date', '<', $endExclusive)
             ->when($user->branch_id, fn ($q) => $q->where('s.branch_id', $user->branch_id))
-            ->selectRaw('SUM(s.subtotal - s.discount_amount) AS sales')
-            ->selectRaw('SUM(CASE WHEN si.unit_cost IS NOT NULL THEN si.quantity * si.unit_cost ELSE 0 END) AS captured_cogs')
-            ->selectRaw('SUM(CASE WHEN si.unit_cost IS NULL THEN si.quantity ELSE 0 END) AS missing_cost_units')
-            ->selectRaw('COUNT(DISTINCT s.id) AS sales_count')
+            ->selectRaw('COALESCE(SUM(CASE WHEN si.unit_cost IS NOT NULL THEN si.quantity * si.unit_cost ELSE 0 END), 0) AS captured_cogs')
+            ->selectRaw('COALESCE(SUM(CASE WHEN si.unit_cost IS NULL THEN si.quantity ELSE 0 END), 0) AS missing_cost_units')
             ->first();
 
-        $historicalSales = (float) ($salesRows->sales ?? 0);
-        $capturedCogs = (float) ($salesRows->captured_cogs ?? 0);
-        $missingCostUnits = (int) ($salesRows->missing_cost_units ?? 0);
+        $historicalSales = (float) ($salesSummary->sales ?? 0);
+        $capturedCogs = (float) ($cogsSummary->captured_cogs ?? 0);
+        $missingCostUnits = (int) ($cogsSummary->missing_cost_units ?? 0);
         $historicalExpenses = (float) DB::table('expenses')
             ->where('business_id', $user->business_id)
             ->where('approval_status', 'approved')
@@ -3469,7 +3697,7 @@ class RetailApiController extends Controller
             'reason' => 'AI forecast unavailable.',
             'forecasts' => [],
         ];
-        $serviceUrl = rtrim(env('AI_SERVICE_URL', 'http://127.0.0.1:8001'), '/');
+        $serviceUrl = rtrim((string) config('services.ai.url', 'http://127.0.0.1:8001'), '/');
         try {
             $response = Http::timeout(30)->post($serviceUrl . '/forecast', [
                 'history' => array_values($weeklyHistory),
@@ -3558,11 +3786,16 @@ class RetailApiController extends Controller
         $user = $this->user($request);
         $horizon = (int) ($validated['horizonDays'] ?? 30);
         $granularity = $validated['granularity'] ?? 'weekly';
-        $serviceUrl = rtrim(env('AI_SERVICE_URL', 'http://127.0.0.1:8001'), '/');
+        $serviceUrl = rtrim((string) config('services.ai.url', 'http://127.0.0.1:8001'), '/');
 
         $history = [];
+        $lineNetSql = 'CASE WHEN si.id IS NULL THEN s.subtotal - s.discount_amount WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * COALESCE(s.discount_amount, 0) / s.subtotal)) ELSE 0 END ELSE si.total_price END';
         if ($granularity === 'weekly') {
-            $start = now()->startOfDay()->subWeeks(52);
+            $weekCursor = now()->startOfDay()->startOfWeek(Carbon::MONDAY)->subWeeks(52);
+            $weeks = [];
+            for ($w = 0; $w < 52; $w++) {
+                $weeks[$weekCursor->copy()->addWeeks($w)->toDateString()] = 0.0;
+            }
             $rows = DB::table('sales as s')
                 ->leftJoin('sale_items as si', function ($join): void {
                     $join->on('si.sale_id', '=', 's.id')
@@ -3570,24 +3803,30 @@ class RetailApiController extends Controller
                 })
                 ->where('s.business_id', $user->business_id)
                 ->where('s.status', 'completed')
-                ->where('s.sale_date', '>=', $start)
+                ->where('s.sale_date', '>=', $weekCursor)
+                ->where('s.sale_date', '<', now()->startOfDay()->startOfWeek(Carbon::MONDAY))
                 ->when($user->branch_id, fn ($q) => $q->where('s.branch_id', $user->branch_id))
                 ->when(!empty($validated['productId']), fn ($q) => $q->where('si.product_id', $validated['productId']))
                 ->selectRaw('DATE(s.sale_date) AS sale_date')
-                ->selectRaw('SUM(CASE WHEN si.id IS NULL THEN s.subtotal - s.discount_amount ELSE si.total_price END) AS sales')
+                ->selectRaw("SUM({$lineNetSql}) AS sales")
                 ->groupByRaw('DATE(s.sale_date)')
                 ->orderByRaw('DATE(s.sale_date)')
                 ->get();
-            $weeks = [];
             foreach ($rows as $row) {
                 $week = Carbon::parse($row->sale_date)->startOfWeek(Carbon::MONDAY)->toDateString();
-                $weeks[$week] = ($weeks[$week] ?? 0) + (float) $row->sales;
+                if (array_key_exists($week, $weeks)) {
+                    $weeks[$week] += (float) $row->sales;
+                }
             }
             foreach ($weeks as $week => $sales) {
                 $history[] = ['date' => $week, 'sales' => round($sales, 2)];
             }
         } else {
-            $start = now()->startOfDay()->subDays(365);
+            $start = now()->startOfDay()->subDays(364);
+            $daysMap = [];
+            for ($d = 0; $d < 365; $d++) {
+                $daysMap[$start->copy()->addDays($d)->toDateString()] = 0.0;
+            }
             $rows = DB::table('sales as s')
                 ->leftJoin('sale_items as si', function ($join): void {
                     $join->on('si.sale_id', '=', 's.id')
@@ -3599,12 +3838,24 @@ class RetailApiController extends Controller
                 ->when($user->branch_id, fn ($q) => $q->where('s.branch_id', $user->branch_id))
                 ->when(!empty($validated['productId']), fn ($q) => $q->where('si.product_id', $validated['productId']))
                 ->selectRaw('DATE(s.sale_date) AS sale_date')
-                ->selectRaw('SUM(CASE WHEN si.id IS NULL THEN s.subtotal - s.discount_amount ELSE si.total_price END) AS sales')
+                ->selectRaw("SUM({$lineNetSql}) AS sales")
                 ->groupByRaw('DATE(s.sale_date)')
                 ->orderByRaw('DATE(s.sale_date)')
                 ->get();
             foreach ($rows as $row) {
-                $history[] = ['date' => $row->sale_date, 'sales' => round((float) $row->sales, 2)];
+                if (array_key_exists($row->sale_date, $daysMap)) {
+                    $daysMap[$row->sale_date] = (float) $row->sales;
+                }
+            }
+            // Trim leading zero-only days before the first recorded sale while keeping all subsequent zeros.
+            $started = false;
+            foreach ($daysMap as $day => $sales) {
+                if ($sales > 0) {
+                    $started = true;
+                }
+                if ($started) {
+                    $history[] = ['date' => $day, 'sales' => round($sales, 2)];
+                }
             }
         }
 
@@ -3632,18 +3883,31 @@ class RetailApiController extends Controller
 
         $result = $response->json();
         if (($result['available'] ?? false) === true) {
+            $errorPct = (float) ($result['metrics']['wape_percent'] ?? $result['metrics']['mape_percent'] ?? 0);
+            $errorRisk = min(60, max(0, $errorPct * 0.6));
+            $histSlice = array_slice($history, -min(4, count($history)));
+            $fcSlice = array_slice($result['forecasts'] ?? [], 0, min(4, count($result['forecasts'] ?? [])));
+            $histAvg = count($histSlice) > 0 ? array_sum(array_column($histSlice, 'sales')) / count($histSlice) : 0;
+            $fcAvg = count($fcSlice) > 0 ? array_sum(array_column($fcSlice, 'sales')) / count($fcSlice) : $histAvg;
+            $declinePct = $histAvg > 0 ? max(0, (($histAvg - $fcAvg) / $histAvg) * 100) : 0;
+            $trendRisk = min(40, $declinePct * 0.8);
+            $forecastRiskScore = (int) round(min(100, max(0, $errorRisk + $trendRisk)));
+            $forecastRiskLevel = (new RetailRiskScorer())->level($forecastRiskScore);
             DB::table('risk_predictions')->insert([
                 'business_id' => $user->business_id,
                 'branch_id' => $user->branch_id,
                 'risk_category' => 'sales_forecast',
                 'method' => 'machine_learning',
-                'risk_score' => 50,
-                'risk_level' => 'moderate',
+                'risk_score' => $forecastRiskScore,
+                'risk_level' => $forecastRiskLevel,
                 'confidence' => null,
                 'indicators' => json_encode([
                     'horizonDays' => $horizon,
                     'granularity' => $granularity,
                     'productId' => $validated['productId'] ?? null,
+                    'errorRiskComponent' => round($errorRisk, 2),
+                    'trendDeclineRiskComponent' => round($trendRisk, 2),
+                    'projectedChangePercent' => $histAvg > 0 ? round((($fcAvg - $histAvg) / $histAvg) * 100, 2) : null,
                 ], JSON_THROW_ON_ERROR),
                 'factors' => json_encode($result['metrics'], JSON_THROW_ON_ERROR),
                 'recommendations' => json_encode([
@@ -3697,7 +3961,7 @@ class RetailApiController extends Controller
             $dates[] = $row->activity_date;
             $values[] = (float) $row->amount;
         }
-        $serviceUrl = rtrim(env('AI_SERVICE_URL', 'http://127.0.0.1:8001'), '/');
+        $serviceUrl = rtrim((string) config('services.ai.url', 'http://127.0.0.1:8001'), '/');
         try {
             $response = Http::timeout(30)->post($serviceUrl . '/anomalies', [
                 'values' => $values,
@@ -3928,6 +4192,7 @@ class RetailApiController extends Controller
                 ->exists();
             if (!$alreadyCreated) {
                 DB::table('notifications')->insert([
+                    'business_id' => $user->business_id,
                     'user_id' => $user->id,
                     'type' => 'retail_risk',
                     'title' => strtoupper($overallRisk['level']) . ' retail business risk',
@@ -4073,7 +4338,7 @@ class RetailApiController extends Controller
         $headers = ['date', 'reference', 'name', 'quantity', 'amount', 'status'];
         $rows = [];
         if ($type === 'sales') {
-            $headers = ['sale_date', 'sale_number', 'customer', 'total_amount', 'paid_amount', 'balance', 'payment_status'];
+            $headers = ['sale_date', 'sale_number', 'customer', 'total_amount', 'paid_amount', 'balance', 'payment_status', 'status'];
             $rows = DB::table('sales')
                 ->leftJoin('customers', function ($join): void {
                     $join->on('customers.id', '=', 'sales.customer_id')
@@ -4086,16 +4351,18 @@ class RetailApiController extends Controller
                 ->get([
                     'sales.sale_date', 'sales.sale_number',
                     'customers.full_name',
-                    'sales.total_amount', 'sales.paid_amount', 'sales.balance', 'sales.payment_status',
+                    'sales.total_amount', 'sales.paid_amount', 'sales.balance', 'sales.payment_status', 'sales.status',
                 ])
                 ->map(fn ($row) => [
                     $row->sale_date, $row->sale_number, $row->full_name ?? '',
-                    $row->total_amount, $row->paid_amount, $row->balance, $row->payment_status,
+                    $row->total_amount, $row->paid_amount, $row->balance, $row->payment_status, $row->status,
                 ])->all();
         } elseif ($type === 'expenses') {
             $headers = ['expense_date', 'category', 'description', 'amount', 'approval_status'];
             $rows = DB::table('expenses as e')
-                ->leftJoin('expense_categories as ec', 'ec.id', '=', 'e.category_id')
+                ->leftJoin('expense_categories as ec', function ($join): void {
+                    $join->on('ec.id', '=', 'e.category_id')->on('ec.business_id', '=', 'e.business_id');
+                })
                 ->where('e.business_id', $user->business_id)
                 ->whereBetween('e.expense_date', [$start, $end])
                 ->when($user->branch_id, fn ($q) => $q->where('e.branch_id', $user->branch_id))
@@ -4106,7 +4373,9 @@ class RetailApiController extends Controller
         } elseif ($type === 'inventory') {
             $headers = ['product', 'sku', 'quantity', 'reorder_level', 'cost_price', 'stock_value'];
             $rows = DB::table('inventory as i')
-                ->join('products as p', 'p.id', '=', 'i.product_id')
+                ->join('products as p', function ($join): void {
+                    $join->on('p.id', '=', 'i.product_id')->on('p.business_id', '=', 'i.business_id');
+                })
                 ->where('i.business_id', $user->business_id)
                 ->when($user->branch_id, fn ($q) => $q->where('i.branch_id', $user->branch_id))
                 ->orderBy('p.name')
@@ -4133,7 +4402,8 @@ class RetailApiController extends Controller
             if ($output !== false) {
                 fputcsv($output, $headers);
                 foreach ($rows as $row) {
-                    fputcsv($output, $row);
+                    $safeRow = array_map(fn ($cell) => is_string($cell) && $cell !== '' && in_array($cell[0], ['=', '+', '-', '@', "\t", "\r"], true) ? "'" . $cell : $cell, $row);
+                    fputcsv($output, $safeRow);
                 }
                 fclose($output);
             }
@@ -4327,6 +4597,298 @@ class RetailApiController extends Controller
         return $this->success($rows);
     }
 
+    public function mlRiskAssessment(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'days' => ['sometimes', 'integer', 'in:7,30,90,365'],
+            'method' => ['sometimes', 'string', 'in:random_forest,xgboost,ensemble'],
+        ]);
+        $user = $this->user($request);
+        $days = (int) ($validated['days'] ?? 30);
+        $method = $validated['method'] ?? 'ensemble';
+        $serviceUrl = rtrim((string) config('services.ai.url', 'http://127.0.0.1:8001'), '/');
+
+        $windowStart = now()->startOfDay()->subDays(max(0, $days - 1));
+        $endExclusive = now()->startOfDay()->addDay();
+
+        $stockRows = DB::table('inventory')
+            ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
+            ->select('product_id')
+            ->selectRaw('SUM(quantity) AS quantity')
+            ->groupBy('product_id')
+            ->get()
+            ->keyBy('product_id');
+
+        $products = DB::table('products')
+            ->leftJoin('categories', function ($join): void {
+                $join->on('categories.id', '=', 'products.category_id')
+                    ->on('categories.business_id', '=', 'products.business_id');
+            })
+            ->where('products.business_id', $user->business_id)
+            ->where('products.status', 'active')
+            ->orderBy('products.name')
+            ->get([
+                'products.id',
+                'products.name',
+                'products.sku',
+                'products.unit',
+                'products.cost_price',
+                'products.selling_price',
+                'products.reorder_level',
+                'products.current_stock',
+                'categories.name as category_name',
+            ]);
+
+        $sales = DB::table('sales as s')
+            ->join('sale_items as si', function ($join): void {
+                $join->on('si.sale_id', '=', 's.id')->on('si.business_id', '=', 's.business_id');
+            })
+            ->where('s.business_id', $user->business_id)
+            ->where('s.status', 'completed')
+            ->where('s.sale_date', '>=', now()->startOfDay()->subDays($days * 2))
+            ->where('s.sale_date', '<', $endExclusive)
+            ->when($user->branch_id, fn ($query) => $query->where('s.branch_id', $user->branch_id))
+            ->select('si.product_id')
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN si.quantity ELSE 0 END) AS units_sold', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) ELSE 0 END ELSE si.total_price END ELSE 0 END) AS revenue', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN COALESCE(si.unit_cost, 0) * si.quantity ELSE 0 END) AS cost_of_goods_sold', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date < ? AND s.sale_date >= ? THEN CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) ELSE 0 END ELSE si.total_price END ELSE 0 END) AS previous_revenue', [$windowStart, now()->startOfDay()->subDays($days * 2)])
+            ->groupBy('si.product_id')
+            ->get()
+            ->keyBy('product_id');
+
+        $exceptionCounts = DB::table('business_risk_events')
+            ->where('business_id', $user->business_id)
+            ->where('subject_type', 'product')
+            ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
+            ->where('detected_at', '>=', $windowStart)
+            ->select('subject_id as product_id')
+            ->selectRaw('COUNT(*) as exception_count')
+            ->groupBy('subject_id')
+            ->get()
+            ->keyBy('product_id');
+
+        $features = [];
+        foreach ($products as $product) {
+            $stock = $stockRows->get($product->id);
+            $salesRow = $sales->get($product->id);
+            $currentStock = (float) ($stock->quantity ?? $product->current_stock ?? 0);
+            $unitsSold = (float) ($salesRow->units_sold ?? 0);
+            $revenue = (float) ($salesRow->revenue ?? 0);
+            $cogs = (float) ($salesRow->cost_of_goods_sold ?? 0);
+            $grossProfit = $revenue - $cogs;
+            $prevRevenue = (float) ($salesRow->previous_revenue ?? 0);
+            $revenueGrowth = $prevRevenue > 0 ? (($revenue - $prevRevenue) / $prevRevenue) * 100 : 0;
+            $holdingDays = $unitsSold > 0 ? ($currentStock / $unitsSold) * $days : 90;
+            $exceptionCount = (int) ($exceptionCounts->get($product->id)->exception_count ?? 0);
+
+            $features[] = [
+                'product_id' => (int) $product->id,
+                'sales' => $unitsSold,
+                'revenue' => $revenue,
+                'cost_of_goods_sold' => $cogs,
+                'gross_profit' => $grossProfit,
+                'current_stock' => $currentStock,
+                'reorder_level' => (float) ($product->reorder_level ?? 0),
+                'stock_holding_days' => $holdingDays,
+                'units_sold' => $unitsSold,
+                'revenue_growth_percent' => round($revenueGrowth, 2),
+                'damage_events' => 0,
+                'exception_count' => $exceptionCount,
+            ];
+        }
+
+        if (empty($features)) {
+            return $this->success([
+                'available' => false,
+                'reason' => 'No active products found for ML risk assessment.',
+                'predictions' => [],
+                'method' => $method,
+            ]);
+        }
+
+        try {
+            $response = Http::timeout(60)->post($serviceUrl . '/risk/predict', [
+                'features' => $features,
+                'method' => $method,
+            ]);
+        } catch (\Throwable $error) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The AI risk assessment service is unavailable.',
+                'details' => app()->environment('local') ? $error->getMessage() : null,
+            ], 503);
+        }
+
+        if (!$response->successful()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The AI risk assessment service rejected the request.',
+                'details' => $response->json('detail'),
+            ], 502);
+        }
+
+        $result = $response->json();
+
+        if (($result['available'] ?? false) === true && isset($result['predictions'])) {
+            $now = now();
+            foreach ($result['predictions'] as $prediction) {
+                $productId = $prediction['product_id'] ?? null;
+                if ($productId === null) {
+                    continue;
+                }
+                DB::table('risk_predictions')->insert([
+                    'business_id' => $user->business_id,
+                    'branch_id' => $user->branch_id,
+                    'risk_category' => 'ml_product_risk',
+                    'method' => 'machine_learning',
+                    'risk_score' => (int) $prediction['risk_score'],
+                    'risk_level' => $prediction['risk_level'],
+                    'confidence' => null,
+                    'indicators' => json_encode([
+                        'product_id' => $productId,
+                        'ml_raw_score' => $prediction['ml_raw_score'] ?? null,
+                        'anomaly_detected' => $prediction['anomaly_detected'] ?? false,
+                        'anomaly_score' => $prediction['anomaly_score'] ?? null,
+                        'cluster_id' => $prediction['cluster_id'] ?? null,
+                        'center_distance' => $prediction['center_distance'] ?? null,
+                    ], JSON_THROW_ON_ERROR),
+                    'factors' => json_encode([
+                        'method' => $method,
+                        'model_comparison' => $result['model_comparison'] ?? null,
+                        'metrics' => $result['metrics'] ?? null,
+                    ], JSON_THROW_ON_ERROR),
+                    'recommendations' => json_encode([
+                        'Review products with critical or high ML risk scores.',
+                        'Investigate anomaly-detected products for data quality issues.',
+                        'Use cluster segmentation to prioritize risk mitigation.',
+                    ], JSON_THROW_ON_ERROR),
+                    'prediction_date' => $now,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        }
+
+        return $this->success($result);
+    }
+
+    public function mlRiskExplain(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'days' => ['sometimes', 'integer', 'in:7,30,90,365'],
+            'method' => ['sometimes', 'string', 'in:random_forest,xgboost,ensemble'],
+        ]);
+        $user = $this->user($request);
+        $days = (int) ($validated['days'] ?? 30);
+        $method = $validated['method'] ?? 'ensemble';
+        $serviceUrl = rtrim((string) config('services.ai.url', 'http://127.0.0.1:8001'), '/');
+
+        $windowStart = now()->startOfDay()->subDays(max(0, $days - 1));
+        $endExclusive = now()->startOfDay()->addDay();
+
+        $stockRows = DB::table('inventory')
+            ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
+            ->select('product_id')
+            ->selectRaw('SUM(quantity) AS quantity')
+            ->groupBy('product_id')
+            ->get()
+            ->keyBy('product_id');
+
+        $products = DB::table('products')
+            ->where('products.business_id', $user->business_id)
+            ->where('products.status', 'active')
+            ->orderBy('products.name')
+            ->get([
+                'products.id',
+                'products.name',
+                'products.cost_price',
+                'products.selling_price',
+                'products.reorder_level',
+                'products.current_stock',
+            ]);
+
+        $sales = DB::table('sales as s')
+            ->join('sale_items as si', function ($join): void {
+                $join->on('si.sale_id', '=', 's.id')->on('si.business_id', '=', 's.business_id');
+            })
+            ->where('s.business_id', $user->business_id)
+            ->where('s.status', 'completed')
+            ->where('s.sale_date', '>=', now()->startOfDay()->subDays($days * 2))
+            ->where('s.sale_date', '<', $endExclusive)
+            ->when($user->branch_id, fn ($query) => $query->where('s.branch_id', $user->branch_id))
+            ->select('si.product_id')
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN si.quantity ELSE 0 END) AS units_sold', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) ELSE 0 END ELSE si.total_price END ELSE 0 END) AS revenue', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date >= ? THEN COALESCE(si.unit_cost, 0) * si.quantity ELSE 0 END) AS cost_of_goods_sold', [$windowStart])
+            ->selectRaw('SUM(CASE WHEN s.sale_date < ? AND s.sale_date >= ? THEN CASE WHEN s.subtotal > 0 THEN CASE WHEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) > 0 THEN si.total_price * (1.0 - (1.0 * s.discount_amount / s.subtotal)) ELSE 0 END ELSE si.total_price END ELSE 0 END) AS previous_revenue', [$windowStart, now()->startOfDay()->subDays($days * 2)])
+            ->groupBy('si.product_id')
+            ->get()
+            ->keyBy('product_id');
+
+        $features = [];
+        foreach ($products as $product) {
+            $stock = $stockRows->get($product->id);
+            $salesRow = $sales->get($product->id);
+            $currentStock = (float) ($stock->quantity ?? $product->current_stock ?? 0);
+            $unitsSold = (float) ($salesRow->units_sold ?? 0);
+            $revenue = (float) ($salesRow->revenue ?? 0);
+            $cogs = (float) ($salesRow->cost_of_goods_sold ?? 0);
+            $grossProfit = $revenue - $cogs;
+            $prevRevenue = (float) ($salesRow->previous_revenue ?? 0);
+            $revenueGrowth = $prevRevenue > 0 ? (($revenue - $prevRevenue) / $prevRevenue) * 100 : 0;
+            $holdingDays = $unitsSold > 0 ? ($currentStock / $unitsSold) * $days : 90;
+
+            $features[] = [
+                'product_id' => (int) $product->id,
+                'sales' => $unitsSold,
+                'revenue' => $revenue,
+                'cost_of_goods_sold' => $cogs,
+                'gross_profit' => $grossProfit,
+                'current_stock' => $currentStock,
+                'reorder_level' => (float) ($product->reorder_level ?? 0),
+                'stock_holding_days' => $holdingDays,
+                'units_sold' => $unitsSold,
+                'revenue_growth_percent' => round($revenueGrowth, 2),
+                'damage_events' => 0,
+                'exception_count' => 0,
+            ];
+        }
+
+        if (empty($features)) {
+            return $this->success([
+                'available' => false,
+                'reason' => 'No active products found for SHAP explanations.',
+                'explanations' => [],
+            ]);
+        }
+
+        try {
+            $response = Http::timeout(60)->post($serviceUrl . '/risk/explain', [
+                'features' => $features,
+                'method' => $method,
+            ]);
+        } catch (\Throwable $error) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The AI risk explanation service is unavailable.',
+                'details' => app()->environment('local') ? $error->getMessage() : null,
+            ], 503);
+        }
+
+        if (!$response->successful()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The AI risk explanation service rejected the request.',
+                'details' => $response->json('detail'),
+            ], 502);
+        }
+
+        return $this->success($response->json());
+    }
+
     private function updateExpenseApproval(Request $request, int $id, string $status): JsonResponse
     {
         $validated = $request->validate([
@@ -4460,7 +5022,7 @@ class RetailApiController extends Controller
 
     private function sendVerificationEmail(string $email, string $plainToken): void
     {
-        $link = rtrim((string) env('FRONTEND_URL', 'http://127.0.0.1:5173'), '/') . '/verify-email?token=' . urlencode($plainToken);
+        $link = rtrim((string) config('services.frontend.url', 'http://127.0.0.1:5173'), '/') . '/verify-email?token=' . urlencode($plainToken);
         try {
             Mail::raw("Verify your Smart Risk account by opening this link:\n\n{$link}\n\nThis link expires in 24 hours.", function ($message) use ($email): void {
                 $message->to($email)->subject('Verify your Smart Risk account');
@@ -4472,7 +5034,7 @@ class RetailApiController extends Controller
 
     private function sendPasswordResetEmail(string $email, string $plainToken): void
     {
-        $link = rtrim((string) env('FRONTEND_URL', 'http://127.0.0.1:5173'), '/') . '/reset-password?token=' . urlencode($plainToken);
+        $link = rtrim((string) config('services.frontend.url', 'http://127.0.0.1:5173'), '/') . '/reset-password?token=' . urlencode($plainToken);
         try {
             Mail::raw("Reset your Smart Risk password by opening this link:\n\n{$link}\n\nThis link expires in one hour.", function ($message) use ($email): void {
                 $message->to($email)->subject('Reset your Smart Risk password');

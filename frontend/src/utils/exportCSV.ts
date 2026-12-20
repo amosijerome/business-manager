@@ -8,7 +8,10 @@ export function exportToCSV(data: Record<string, unknown>[], filename: string): 
 
   const headers = Object.keys(data[0]);
   const escape = (value: unknown): string => {
-    const str = value === null || value === undefined ? '' : String(value);
+    const raw = value === null || value === undefined ? '' : String(value);
+    const str = raw !== '' && ['=', '+', '-', '@', '\t', '\r'].includes(raw[0])
+      ? `'${raw}`
+      : raw;
     // Wrap in quotes if the value contains a comma, quote, or newline
     if (str.includes(',') || str.includes('"') || str.includes('\n')) {
       return `"${str.replace(/"/g, '""')}"`;

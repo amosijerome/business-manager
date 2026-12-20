@@ -1,4 +1,4 @@
-import api from './api';
+import api, { invalidateAnalyticsCache } from './api';
 import type { ApiResponse, PurchaseOrder } from '../types';
 
 interface PurchaseOrdersResult {
@@ -57,6 +57,7 @@ export const purchaseService = {
     items: Array<{ productId: number; quantity: number; unitPrice: number }>;
   }): Promise<PurchaseOrder> {
     const response = await api.post<ApiResponse<PurchaseOrder>>('/purchases', data);
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
@@ -76,6 +77,7 @@ export const purchaseService = {
 
   async receive(id: number, items: Array<{ itemId: number; receivedQty: number }>): Promise<PurchaseOrder> {
     const response = await api.post<ApiResponse<PurchaseOrder>>(`/purchases/${id}/receive`, { items });
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 

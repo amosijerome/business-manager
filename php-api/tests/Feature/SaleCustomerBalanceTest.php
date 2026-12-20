@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Controllers\Api\RetailApiController;
+use App\Http\Controllers\Api\RetailReportController;
 use App\Services\RetailRiskAnalyzer;
 use App\Services\RetailSalesForecaster;
 use Illuminate\Database\Schema\Blueprint;
@@ -393,6 +394,122 @@ class SaleCustomerBalanceTest extends TestCase
         $controller->riskAssessment($request, $analyzer, $forecaster, $recorder);
         $this->assertSame('resolved', DB::table('business_risk_events')->where('id', $event->id)->value('status'));
         $this->assertSame(2, DB::table('business_risk_event_history')->where('risk_event_id', $event->id)->count());
+    }
+
+    public function test_return_records_cash_refund_and_blocks_a_second_return(): void
+    {
+        $now = now();
+        DB::table('sales')->insert([
+            'id' => 30,
+            'business_id' => 11,
+            'branch_id' => 3,
+            'sale_number' => 'SAL-RETURN-1',
+            'customer_id' => null,
+            'sale_date' => $now,
+            'subtotal' => 40,
+            'discount_percent' => 0,
+            'discount_amount' => 0,
+            'tax_amount' => 0,
+            'total_amount' => 40,
+            'paid_amount' => 40,
+            'balance' => 0,
+            'payment_status' => 'paid',
+            'payment_method' => 'cash',
+            'status' => 'completed',
+            'created_by' => 7,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        DB::table('sale_items')->insert([
+            'business_id' => 11,
+            'sale_id' => 30,
+            'product_id' => 22,
+            'quantity' => 2,
+            'unit_price' => 20,
+            'unit_cost' => 8,
+            'total_price' => 40,
+            'created_at' => $now,
+        ]);
+        $beforeStock = (int) DB::table('inventory')->where('product_id', 22)->value('quantity');
+
+        $request = Request::create('/api/sales/30/return', 'POST', [
+            'reason' => 'Customer changed mind',
+            'refundMethod' => 'cash',
+            'refundReference' => 'REF-1',
+        ]);
+        $request->attributes->set('retail_user', (object) ['id' => 7, 'business_id' => 11, 'branch_id' => 3]);
+
+        $response = app(RetailApiController::class)->returnSale($request, 30);
+        $data = $response->getData(true)['data'];
+
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertEqualsWithDelta(40, (float) $data['refundAmount'], 0.001);
+        $this->assertSame(1, DB::table('sale_refunds')->where('sale_id', 30)->count());
+        $this->assertEqualsWithDelta(40, (float) DB::table('sale_refunds')->where('sale_id', 30)->value('amount'), 0.001);
+        $this->assertSame('returned', DB::table('sales')->where('id', 30)->value('status'));
+        $this->assertSame(0, (int) DB::table('sales')->where('id', 30)->value('paid_amount'));
+        $this->assertSame($beforeStock + 2, (int) DB::table('inventory')->where('product_id', 22)->value('quantity'));
+
+        $second = Request::create('/api/sales/30/return', 'POST', ['reason' => 'Again please']);
+        $second->attributes->set('retail_user', (object) ['id' => 7, 'business_id' => 11, 'branch_id' => 3]);
+        $secondResponse = app(RetailApiController::class)->returnSale($second, 30);
+
+        $this->assertSame(422, $secondResponse->getStatusCode());
+        $this->assertSame(1, DB::table('sale_refunds')->where('sale_id', 30)->count());
+    }
+
+    public function test_payment_reconciliation_matches_customer_balance(): void
+    {
+        Schema::table('customers', fn (Blueprint $table) => $table->string('full_name')->nullable());
+        DB::table('customers')->where('id', 5)->update(['full_name' => 'Amina Hassan']);
+
+        $now = now();
+        DB::table('sales')->insert([
+            'id' => 31,
+            'business_id' => 11,
+            'branch_id' => 3,
+            'sale_number' => 'SAL-CRED-1',
+            'customer_id' => 5,
+            'sale_date' => $now,
+            'subtotal' => 40,
+            'discount_percent' => 0,
+            'discount_amount' => 0,
+            'tax_amount' => 0,
+            'total_amount' => 40,
+            'paid_amount' => 0,
+            'balance' => 40,
+            'payment_status' => 'unpaid',
+            'status' => 'completed',
+            'created_by' => 7,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        DB::table('customer_payments')->insert([
+            'business_id' => 11,
+            'branch_id' => 3,
+            'customer_id' => 5,
+            'sale_id' => null,
+            'amount' => 25,
+            'payment_method' => 'cash',
+            'created_by' => 7,
+            'paid_at' => $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        DB::table('customers')->where('id', 5)->update(['balance' => 15]);
+
+        $request = Request::create('/api/reports/payment-reconciliation', 'GET');
+        $request->attributes->set('retail_user', (object) ['id' => 7, 'business_id' => 11, 'branch_id' => 3]);
+
+        $data = app(RetailReportController::class)->paymentReconciliation($request)->getData(true)['data'];
+        $customer = collect($data['customers'])->firstWhere('customerId', 5);
+
+        $this->assertNotNull($customer);
+        $this->assertEqualsWithDelta(40, $customer['outstandingSales'], 0.001);
+        $this->assertEqualsWithDelta(25, $customer['paymentsReceived'], 0.001);
+        $this->assertEqualsWithDelta(0.0, $customer['discrepancy'], 0.001);
+        $this->assertTrue($customer['reconciled']);
+        $this->assertSame(0, $data['customerDiscrepancies']);
     }
 
     public function test_operating_expense_requires_approval_before_reporting(): void

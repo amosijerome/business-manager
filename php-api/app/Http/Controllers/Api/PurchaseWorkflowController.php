@@ -23,6 +23,7 @@ class PurchaseWorkflowController extends Controller
         $limit = (int) ($validated['limit'] ?? 100);
         $query = DB::table('purchase_requisitions')
             ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
             ->when($validated['status'] ?? null, fn ($q, $status) => $q->where('status', $status));
         if (!empty($validated['search'])) {
             $search = '%' . addcslashes($validated['search'], '%_\\') . '%';
@@ -96,7 +97,11 @@ class PurchaseWorkflowController extends Controller
     public function decideRequisition(Request $request, int $id): JsonResponse
     {
         $user = $request->attributes->get('retail_user');
-        $row = DB::table('purchase_requisitions')->where('id', $id)->where('business_id', $user->business_id)->first();
+        $row = DB::table('purchase_requisitions')
+            ->where('id', $id)
+            ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
+            ->first();
         if (!$row) {
             return response()->json(['success' => false, 'message' => 'Purchase requisition not found'], 404);
         }
@@ -128,7 +133,11 @@ class PurchaseWorkflowController extends Controller
     public function createQuote(Request $request, int $id): JsonResponse
     {
         $user = $request->attributes->get('retail_user');
-        $requisition = DB::table('purchase_requisitions')->where('id', $id)->where('business_id', $user->business_id)->first();
+        $requisition = DB::table('purchase_requisitions')
+            ->where('id', $id)
+            ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
+            ->first();
         if (!$requisition) {
             return response()->json(['success' => false, 'message' => 'Purchase requisition not found'], 404);
         }
@@ -143,6 +152,14 @@ class PurchaseWorkflowController extends Controller
         ]);
         if (!DB::table('suppliers')->where('id', $validated['supplierId'])->where('business_id', $user->business_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Supplier not found'], 422);
+        }
+        $quoteProductIds = collect($validated['items'])->pluck('productId')->unique()->values();
+        $validQuoteProducts = DB::table('products')
+            ->where('business_id', $user->business_id)
+            ->whereIn('id', $quoteProductIds)
+            ->count();
+        if ($validQuoteProducts !== $quoteProductIds->count()) {
+            return response()->json(['success' => false, 'message' => 'One or more quote products do not belong to this business'], 422);
         }
         $quoteId = DB::transaction(function () use ($user, $requisition, $validated): int {
             $total = 0.0;
@@ -181,7 +198,11 @@ class PurchaseWorkflowController extends Controller
     public function compareQuotes(Request $request, int $id): JsonResponse
     {
         $user = $request->attributes->get('retail_user');
-        $exists = DB::table('purchase_requisitions')->where('id', $id)->where('business_id', $user->business_id)->exists();
+        $exists = DB::table('purchase_requisitions')
+            ->where('id', $id)
+            ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($q) => $q->where('branch_id', $user->branch_id))
+            ->exists();
         if (!$exists) {
             return response()->json(['success' => false, 'message' => 'Purchase requisition not found'], 404);
         }

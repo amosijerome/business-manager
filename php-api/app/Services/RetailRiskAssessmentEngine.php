@@ -55,44 +55,76 @@ class RetailRiskAssessmentEngine
                 $factors[] = 'Revenue declined by at least 20 percent';
             }
 
+            $windowStart = now()->startOfDay()->subDays(max(0, $periodDays - 1));
             $exceptionCount = Schema::hasTable('stock_movements')
                 ? (int) DB::table('stock_movements')
                     ->where('business_id', $user->business_id)
                     ->where('product_id', $product['productId'])
                     ->whereIn('reference_type', ['damaged', 'expired', 'lost', 'returned'])
                     ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
+                    ->when(Schema::hasColumn('stock_movements', 'created_at'), fn ($query) => $query->where('created_at', '>=', $windowStart))
                     ->count()
                 : 0;
             $damageExpiry = min(100, $exceptionCount * 25);
             if ($exceptionCount > 0) {
-                $factors[] = "{$exceptionCount} damage, expiry, return or loss record(s)";
+                $factors[] = "{$exceptionCount} damage, expiry, return or loss record(s) in the last {$periodDays} day(s)";
             }
+
+            // Avoid double-counting negative gross margin across both profitability and losses.
+            // Losses captures operational shrinkage/loss risk separately when damage/expiry events occur
+            // or when net profit contribution is negative while gross margin was not already negative.
+            $netContribution = $product['netProfitContribution'] ?? null;
+            $lossesScore = $exceptionCount > 0
+                ? min(100, $exceptionCount * 35)
+                : ($netContribution !== null && $netContribution < 0 && ($margin === null || $margin >= 0) ? 60 : 0);
 
             $score = (int) round(
                 $profitability * 0.30
                 + $inventory * 0.25
                 + $demand * 0.20
                 + $damageExpiry * 0.15
-                + (int) ($margin !== null && $margin < 0 ? 100 : 0) * 0.10
+                + $lossesScore * 0.10
             );
             $score = max(0, min(100, $score));
             $componentTotals['profitability'][] = $profitability;
             $componentTotals['inventory'][] = $inventory;
             $componentTotals['demand'][] = $demand;
             $componentTotals['damageExpiry'][] = $damageExpiry;
-            $componentTotals['losses'][] = (int) ($margin !== null && $margin < 0 ? 100 : 0);
+            $componentTotals['losses'][] = $lossesScore;
+
+            $level = $this->level($score);
+            $consequence = $score >= 85
+                ? 'Immediate risk of financial loss, capital lock-up, or lost customer sales.'
+                : ($score >= 65
+                    ? 'Elevated risk of reduced profitability, overstocking, or stockout disruption.'
+                    : ($score >= 35
+                        ? 'Moderate risk of weakening margin or slower stock turnover if unaddressed.'
+                        : 'Low immediate operational risk under current recorded metrics.'));
 
             $productRows[] = [
                 'productId' => $product['productId'],
                 'name' => $product['name'],
                 'riskScore' => $score,
-                'riskLevel' => $this->level($score),
+                'riskLevel' => $level,
+                'riskCategory' => $this->dominantCategory($profitability, $inventory, $demand, $damageExpiry, $lossesScore),
+                'supportingIndicators' => [
+                    'grossMarginPercent' => $margin,
+                    'revenueGrowthPercent' => $growth,
+                    'averageStockHoldingDays' => $holding,
+                    'exceptionCount' => $exceptionCount,
+                    'currentStock' => (int) $product['currentStock'],
+                    'quantitySold' => (int) $product['quantitySold'],
+                ],
                 'factors' => $factors,
+                'explanation' => $factors === [] ? 'No adverse risk indicators were triggered in this period.' : implode(' ', $factors),
+                'potentialConsequences' => $consequence,
                 'recommendation' => $this->recommendation($score, $factors),
                 'periodDays' => $periodDays,
                 'confidence' => $margin !== null && $growth !== null ? 'limited' : 'insufficient',
             ];
         }
+
+        usort($productRows, fn (array $a, array $b): int => $b['riskScore'] <=> $a['riskScore']);
 
         $financial = $this->average($componentTotals['profitability']);
         $inventoryRisk = $this->average($componentTotals['inventory']);
@@ -148,6 +180,21 @@ class RetailRiskAssessmentEngine
     private function average(array $values): int
     {
         return $values === [] ? 0 : (int) round(array_sum($values) / count($values));
+    }
+
+    private function dominantCategory(int $profitability, int $inventory, int $demand, int $damageExpiry, int $losses): string
+    {
+        $scores = [
+            'profitability' => $profitability,
+            'inventory' => $inventory,
+            'demand' => $demand,
+            'damage_expiry' => $damageExpiry,
+            'operational_loss' => $losses,
+        ];
+        arsort($scores);
+        $top = array_key_first($scores);
+
+        return ($scores[$top] ?? 0) === 0 ? 'low_risk' : (string) $top;
     }
 
     private function recommendation(int $score, array $factors): string

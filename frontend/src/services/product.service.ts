@@ -1,4 +1,4 @@
-import api, { clearApiCache, getCached } from './api';
+import api, { clearApiCache, getCached, invalidateAnalyticsCache } from './api';
 import type { ApiResponse, Product } from '../types';
 
 interface ProductsResult {
@@ -56,6 +56,7 @@ export const productService = {
     if (!response.data.data) throw new Error('The products API returned no product');
     clearApiCache('/products');
     clearApiCache('/categories');
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
@@ -63,6 +64,7 @@ export const productService = {
     const response = await api.put<ApiResponse<Product>>(`/products/${id}`, data);
     if (!response.data.data) throw new Error('The products API returned no product');
     clearApiCache('/products');
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
@@ -72,6 +74,8 @@ export const productService = {
   ): Promise<Product> {
     const response = await api.post<ApiResponse<Product>>(`/products/${id}/stock`, data);
     if (!response.data.data) throw new Error('The stock API returned no product');
+    clearApiCache('/products');
+    invalidateAnalyticsCache();
     return response.data.data;
   },
 
@@ -94,6 +98,7 @@ export const productService = {
   async delete(id: number): Promise<void> {
     await api.delete(`/products/${id}`);
     clearApiCache('/products');
+    invalidateAnalyticsCache();
   },
 
   resolveImage(image?: string | null): string | undefined {

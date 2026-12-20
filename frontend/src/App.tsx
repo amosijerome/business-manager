@@ -6,6 +6,10 @@ import { DashboardLayout } from './components/DashboardLayout';
 import { Login } from './pages/Login';
 import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordRecovery';
 import { Dashboard } from './pages/Dashboard';
+import { BusinessOverview } from './pages/BusinessOverview';
+import { AIPrediction } from './pages/AIPrediction';
+import { ProductIntelligence } from './pages/ProductIntelligence';
+import { InventoryIntelligence } from './pages/InventoryIntelligence';
 import { BusinessAssistant } from './pages/BusinessAssistant';
 import { Cameras } from './pages/Cameras';
 import { Customers } from './pages/Customers';
@@ -77,6 +81,10 @@ function App() {
         <Route path="/store-orders" element={<ProtectedRoute><StoreOrders /></ProtectedRoute>} />
 
         <Route path="/dashboard" element={<ProtectedRoute><DashboardLayout><Dashboard /></DashboardLayout></ProtectedRoute>} />
+        <Route path="/business-overview" element={<ProtectedRoute><DashboardLayout><BusinessOverview /></DashboardLayout></ProtectedRoute>} />
+        <Route path="/ai-prediction" element={<ProtectedRoute><DashboardLayout><AIPrediction /></DashboardLayout></ProtectedRoute>} />
+        <Route path="/product-intelligence" element={<ProtectedRoute><DashboardLayout><ProductIntelligence /></DashboardLayout></ProtectedRoute>} />
+        <Route path="/inventory-intelligence" element={<ProtectedRoute><DashboardLayout><InventoryIntelligence /></DashboardLayout></ProtectedRoute>} />
         <Route path="/assistant" element={<ProtectedRoute><DashboardLayout><BusinessAssistant /></DashboardLayout></ProtectedRoute>} />
         <Route path="/cameras" element={<ProtectedRoute><DashboardLayout><Cameras /></DashboardLayout></ProtectedRoute>} />
         <Route path="/customers" element={<ProtectedRoute><DashboardLayout><Customers /></DashboardLayout></ProtectedRoute>} />

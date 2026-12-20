@@ -30,7 +30,7 @@ class RetailCreditAndSupplierAnalyzer
 
             $aging = ['0-30' => 0.0, '31-60' => 0.0, '61-90' => 0.0, '90+' => 0.0];
             foreach ($sales as $sale) {
-                $days = $today->diffInDays(CarbonImmutable::parse($sale->sale_date)->startOfDay(), false);
+                $days = CarbonImmutable::parse($sale->sale_date)->startOfDay()->diffInDays($today, false);
                 $days = max(0, $days);
                 $balance = (float) $sale->balance;
                 $bucket = $days <= 30 ? '0-30' : ($days <= 60 ? '31-60' : ($days <= 90 ? '61-90' : '90+'));
@@ -72,13 +72,16 @@ class RetailCreditAndSupplierAnalyzer
 
         $totalPurchaseValue = (float) DB::table('purchase_orders')
             ->where('business_id', $user->business_id)
+            ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
             ->whereIn('status', ['sent', 'partial', 'received'])
             ->sum('total_amount');
         $suppliers = [];
         foreach ($supplierRows as $supplier) {
             $orders = DB::table('purchase_orders')
                 ->where('business_id', $user->business_id)
+                ->when($user->branch_id, fn ($query) => $query->where('branch_id', $user->branch_id))
                 ->where('supplier_id', $supplier->id)
+                ->whereIn('status', ['sent', 'partial', 'received'])
                 ->get(['order_date', 'expected_date', 'total_amount', 'status', 'updated_at']);
 
             $received = $orders->where('status', 'received');
@@ -89,7 +92,8 @@ class RetailCreditAndSupplierAnalyzer
                     $expected = CarbonImmutable::parse($order->expected_date)->startOfDay();
                     $completed = CarbonImmutable::parse($order->updated_at)->startOfDay();
                     $lateCount += $completed->gt($expected) ? 1 : 0;
-                    $deliveryDays[] = $completed->diffInDays(CarbonImmutable::parse($order->order_date)->startOfDay(), false);
+                    $orderDate = CarbonImmutable::parse($order->order_date)->startOfDay();
+                    $deliveryDays[] = max(0, $orderDate->diffInDays($completed, false));
                 }
             }
             $overdueCount = $orders->whereIn('status', ['sent', 'partial'])->filter(function ($order) use ($today): bool {

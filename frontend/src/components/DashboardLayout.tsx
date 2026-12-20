@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ClipboardList,
   CreditCard,
+  DollarSign,
   FileText,
   FlaskConical,
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldAlert,
   ShoppingBag,
   ShoppingCart,
   Truck,
@@ -38,6 +40,7 @@ const NAV_GROUPS = [
     label: 'Overview',
     items: [
       { label: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, module: 'dashboard' },
+      { label: 'Business overview', path: '/business-overview', icon: DollarSign, module: 'dashboard', permissions: ['reports.view'] },
       { label: 'Sample analysis', path: '/sample-analysis', icon: FlaskConical },
     ],
   },
@@ -46,6 +49,8 @@ const NAV_GROUPS = [
     items: [
       { label: 'Products', path: '/products', icon: Package, module: 'products', permissions: ['products.view'] },
       { label: 'Inventory', path: '/inventory', icon: Boxes, module: 'inventory', permissions: ['inventory.view'] },
+      { label: 'Product intelligence', path: '/product-intelligence', icon: BarChart3, module: 'products', permissions: ['products.view'] },
+      { label: 'Inventory intelligence', path: '/inventory-intelligence', icon: Bell, module: 'inventory', permissions: ['inventory.view'] },
     ],
   },
   {
@@ -86,6 +91,7 @@ const NAV_GROUPS = [
     label: 'Intelligence & Administration',
     items: [
       { label: 'AI Business Advisor', path: '/assistant', icon: Bot, permissions: ['reports.view'] },
+      { label: 'AI risk prediction', path: '/ai-prediction', icon: ShieldAlert, permissions: ['reports.view'] },
       { label: 'Cameras', path: '/cameras', icon: Camera, permissions: ['cameras.view'] },
       { label: 'Notifications', path: '/notifications', icon: Bell, module: 'notifications', permissions: ['notifications.view', 'reports.view'] },
       { label: 'Audit Trail', path: '/audit-logs', icon: Shield, permissions: ['audit.view'] },
